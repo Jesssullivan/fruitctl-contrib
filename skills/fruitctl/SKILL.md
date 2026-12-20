@@ -33,6 +33,24 @@ read-only checks of the target over SSH.
   similar) explain why windows may move or typed text may change. Expect that
   behaviour and verify each result with a fresh screenshot.
 
+## Quick loop
+
+Most tasks need four calls. Spend more only when a result is uncertain.
+
+1. `vnc_command health`: route, display and `input_ready`. Stop on a failure.
+2. Look once. On the Host route prefer `ax_snapshot`, which returns text and
+   element refs and costs less than a frame. Use `screenshot` for layout or
+   pixels.
+3. Act in one `action_queue` batch. Use `click_element` and
+   `set_element_value` with refs before coordinates, and give each step an
+   `expect` so the batch stops at the first unmet step.
+4. Verify with one fresh observation, then end with `task_complete` or
+   `task_failed`. Ending releases the lease and the indicator for the next
+   agent.
+
+Leave the operator's screen alone while they use it. Read it, report, and ask
+before any input.
+
 ## Control
 
 Observe with `vnc_command` action `health`, then `screenshot`. Every result's
