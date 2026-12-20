@@ -185,6 +185,41 @@ test('a link whose attach stops answering the probe is retired as unresponsive',
   await waitUntil(() => relay.health().state === 'up', 'a probe answer confirms an attach without hello');
 });
 
+test('a probed attach that then reads nothing ends as idle; an unprobed one stays', async t => {
+  // The attach watch timer is unref'd, so hold the loop open while it runs.
+  const hold = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(hold));
+  let clock = 0;
+  const probed = { input: new PassThrough(), output: new PassThrough() };
+  probed.output.resume();
+  const mux = await attachMux({ ...probed, socketPath: '/nonexistent', idleMs: 100, checkMs: 2, now: () => clock });
+  clock += 1000;
+  await delay(10);
+  assert.equal(mux.channels.size, 0);
+  let settled = null;
+  void mux.done.then(reason => { settled = reason; });
+  await delay(10);
+  assert.equal(settled, null, 'no probe yet, so silence never ends the attach (older relays)');
+  writeFrame(probed.input, { v: 1, channel: '', kind: 'packet', packet: { kind: 'probe' } });
+  await delay(10);
+  assert.equal(settled, null, 'a fresh probe resets the idle clock');
+  clock += 100;
+  assert.equal(await mux.done, 'idle');
+
+  const orphan = { input: new PassThrough(), output: new PassThrough() };
+  orphan.output.resume();
+  let alive = true;
+  const parentWatched = await attachMux({ ...orphan, socketPath: '/nonexistent', checkMs: 2, parentAlive: () => alive });
+  alive = false;
+  assert.equal(await parentWatched.done, 'parent_gone');
+
+  const ended = { input: new PassThrough(), output: new PassThrough() };
+  ended.output.resume();
+  const endedMux = await attachMux({ ...ended, socketPath: '/nonexistent' });
+  ended.input.end();
+  assert.equal(await endedMux.done, 'input_end');
+});
+
 test('losing an answered link fails in-flight work as uncertain and never replays it', async t => {
   const { relay, socketPath, children } = await supervisedRelay(t);
   const executor = openExecutor(socketPath);
