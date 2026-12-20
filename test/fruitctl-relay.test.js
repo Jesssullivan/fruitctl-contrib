@@ -220,6 +220,29 @@ test('a probed attach that then reads nothing ends as idle; an unprobed one stay
   assert.equal(await endedMux.done, 'input_end');
 });
 
+test('a probed attach reading a slow large frame is not idle', async t => {
+  const hold = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(hold));
+  let clock = 0;
+  const link = { input: new PassThrough(), output: new PassThrough() };
+  link.output.resume();
+  const mux = await attachMux({ ...link, socketPath: '/nonexistent', idleMs: 100, checkMs: 2, now: () => clock });
+  let settled = null;
+  void mux.done.then(reason => { settled = reason; });
+  writeFrame(link.input, { v: 1, channel: '', kind: 'packet', packet: { kind: 'probe' } });
+  await delay(10);
+  // One frame arrives in pieces, each before the idle limit, and the whole
+  // frame takes longer than the limit. Bytes, not frames, show the link is up.
+  for (let piece = 0; piece < 5; piece += 1) {
+    clock += 60;
+    link.input.write('{"v":1,"channel":"slow","kind":"packet","packet":{"kind":"open","pad":"' + 'x'.repeat(1024));
+    await delay(10);
+    assert.equal(settled, null, 'bytes in flight keep the attach alive');
+  }
+  mux.close();
+  assert.equal(await mux.done, 'closed');
+});
+
 test('losing an answered link fails in-flight work as uncertain and never replays it', async t => {
   const { relay, socketPath, children } = await supervisedRelay(t);
   const executor = openExecutor(socketPath);
