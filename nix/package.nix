@@ -1,4 +1,4 @@
-{ lib, buildNpmPackage, importNpmLock, nodejs, makeWrapper, src }:
+{ lib, buildNpmPackage, importNpmLock, nodejs, python3, makeWrapper, src }:
 let
   cleanSrc = lib.cleanSourceWith {
     inherit src;
@@ -24,6 +24,9 @@ in buildNpmPackage {
     npm run test:offline
     runHook postCheck
   '';
+  # The freshness probe tests run python3 and start their fake controller
+  # with its absolute path, since the build sandbox has no /usr/bin/env.
+  nativeCheckInputs = [ python3 ];
   nativeBuildInputs = [ makeWrapper ];
   postInstall = ''
     mkdir -p "$out/bin" "$out/share/fruitctl/skills"
