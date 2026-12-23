@@ -120,6 +120,29 @@ test('an unanswered click stays latched and reconcile refuses it', async () => {
   } finally { await lane.close().catch(() => {}); }
 });
 
+test('an unanswered AX fallback click stays latched and reconcile refuses it', async () => {
+  const hosts = hostSequence(() => ({ alter(request, response) {
+    // The Host could not press the element and asks for one VNC click.
+    if (request.action === 'ax_action') response.result.ax_action = { ref: request.params.ref,
+      action: request.params.action, generation: request.params.generation, path: 'vnc_click_required',
+      surface: 'menu_extra', role: 'AXMenuBarItem', fallback_point: { x: 100, y: 60 } };
+    return response;
+  } }));
+  // The click may have sent its button-down before it hung.
+  const client = vncClient({ hang: action => action === 'mouse_click' });
+  const lane = laneFor(hosts, [client]);
+  try {
+    lane.acquire('first');
+    await lane.execute([{ action: 'ax_snapshot' }]);
+    await assert.rejects(lane.execute([{ action: 'click_element', ref: 'ax:77:0.0' }], { timeoutMs: 1500 }));
+    assert.ok(client.calls.includes('mouse_click'));
+    await assert.rejects(lane.release('first'), error => error.code === 'release_unconfirmed');
+    await assert.rejects(lane.reconcile(), error => error.code === 'reconcile_unsupported');
+    assert.ok(lane.cleanupFailure);
+    assert.equal(hosts.attachments.length, 1);
+  } finally { await lane.close().catch(() => {}); }
+});
+
 test('a hold scope stays unsettled until its release_holds is confirmed', async () => {
   const hosts = hostSequence();
   const lane = laneFor(hosts, [vncClient({ hang: action => action === 'mouse_move' })]);
@@ -225,9 +248,51 @@ test('every lane here reads the fake desktop-state probe, so no test starts ssh'
   const lane = laneFor(hostSequence(), [vncClient()]);
   try {
     assert.equal(lane.desktop.probe, desktopProbe);
-    // The tests above ran input, so the sentinel asked the fake.
-    assert.ok(desktopProbeCalls.length >= 1);
+    // Input on this lane asks the sentinel, which must ask the fake.
+    const before = desktopProbeCalls.length;
+    lane.acquire('first');
+    await lane.execute([{ action: 'mouse_click', x: 10, y: 10 }]);
+    assert.ok(desktopProbeCalls.length > before);
     assert.ok(desktopProbeCalls.every(destination => destination === hostBinding().sshHost));
+  } finally { await lane.close().catch(() => {}); }
+});
+
+test('a hold batch settled by release_holds lets a later AX deadline clear by reconcile', async () => {
+  const hosts = hostSequence(index => ({ alter(request, response) {
+    return index === 0 && request.action === 'ax_action' ? null : response;
+  } }));
+  const lane = laneFor(hosts, [vncClient(), vncClient()]);
+  try {
+    lane.acquire('first');
+    // release_holds answers, so the scope's button-down is settled.
+    await lane.execute([{ action: 'mouse_down', x: 10, y: 10 }, { action: 'mouse_up', x: 10, y: 10 }]);
+    await lane.execute([{ action: 'ax_snapshot' }]);
+    await assert.rejects(lane.execute([{ action: 'click_element', ref: 'ax:77:0.0' }]),
+      /Host-helper receipt deadline exceeded/);
+    await lane.release('first');
+    assert.equal(lane.cleanupFailure, undefined);
+    assert.deepEqual(hosts.attachments[1].requests.map(request => request.action), ['health']);
+  } finally { await lane.close().catch(() => {}); }
+});
+
+test('a VNC lane whose probe sees another session names the Host, not a Host-only lane', async () => {
+  const hosts = hostSequence(index => ({ alter(request, response) {
+    if (index === 0 && request.action === 'ax_action') return null;
+    if (index >= 1 && request.action === 'health') Object.assign(response.result, { session_id: 'other',
+      ready: true, overlay_ready: true, capture_ready: true, lease_remaining_ms: 2000 });
+    return response;
+  } }));
+  const lane = laneFor(hosts, [vncClient()]);
+  try {
+    lane.acquire('first');
+    await lane.execute([{ action: 'ax_snapshot' }]);
+    await assert.rejects(lane.execute([{ action: 'click_element', ref: 'ax:77:0.0' }]));
+    await assert.rejects(lane.release('first'), error => error.code === 'release_unconfirmed');
+    await assert.rejects(lane.reconcile(), error => {
+      assert.match(error.message, /Host release unconfirmed: the Host reports activity/);
+      assert.doesNotMatch(error.message, /Host-only/);
+      return true;
+    });
   } finally { await lane.close().catch(() => {}); }
 });
 
