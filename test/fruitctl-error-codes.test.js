@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { TYPED_REFUSAL_CODES, DESKTOP_REFUSAL_CODES, BRIDGE_ERROR_CODES } from '../lib/mcp/capabilities.js';
+import { ERROR_HINTS } from '../lib/mcp/hints.js';
 
 const root = path.resolve(import.meta.dirname, '..');
 const sources = (dir, pattern) => fs.readdirSync(path.join(root, dir), { recursive: true })
@@ -30,6 +31,10 @@ const RESERVED = new Map([
   ['-32602', 'accepted from a native reply as a first cause; no daemon or Host source emits it'],
   ['-32603', 'accepted from a native reply as a first cause; no daemon or Host source emits it'],
 ]);
+
+// Registered codes with no next step: the broker's default for an untyped
+// error and the native untyped failure. test/fruitctl-mcp.test.js keeps the same set.
+const UNTYPED = new Set(['operation_failed', '-32000']);
 
 const NAME = '[a-z][a-z0-9_]*';
 const VALUE = `['"\`](${NAME})['"\`]|(-32\\d{3})\\b|([A-Z][A-Z0-9_]*)\\b`;
@@ -213,4 +218,13 @@ test('every registered code is raised somewhere or reserved with a reason', () =
     assert.ok(registered.has(code), `reserved ${code} is registered`);
     assert.ok(!produced.has(code), `reserved ${code} is not raised; move it out of RESERVED`);
   }
+});
+
+// TIN-4285: a code registered here reaches the agent only with a next step in
+// lib/mcp/hints.js. Without one, registeredCode() drops the code from the result.
+test('every registered code has a next step in ERROR_HINTS', () => {
+  const missing = [...registeredCodes()].filter(code => !UNTYPED.has(code) && !Object.hasOwn(ERROR_HINTS, code));
+  assert.deepEqual(missing, [],
+    `registered in docs/architecture.md with no ERROR_HINTS entry in lib/mcp/hints.js: ${missing.join(', ')}`);
+  for (const code of UNTYPED) assert.ok(registeredCodes().has(code), `untyped ${code} is registered`);
 });
