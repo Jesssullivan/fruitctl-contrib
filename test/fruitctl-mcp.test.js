@@ -670,9 +670,14 @@ test('a refused queue step names that step, not the whole queue, as unsent', asy
   assert.match(hint, /retry from the failed step/);
   // Codes a Host or daemon raises per action never claim the whole call sent nothing.
   const { ERROR_HINTS } = await import('../lib/mcp/hints.js');
-  for (const code of ['-32013', 'input_screen_edge']) {
-    assert.doesNotMatch(ERROR_HINTS[code], /^(No input was sent|Nothing was sent)/, code);
-    assert.match(ERROR_HINTS[code], /^This step sent no input\./, code);
+  for (const code of ['-32011', '-32013', 'input_screen_edge']) {
+    assert.doesNotMatch(ERROR_HINTS[code], /^(No input was sent|Nothing was sent|Input was refused before any event)/, code);
+    assert.match(ERROR_HINTS[code], /^This step sent no input\. If it was part of a queue, earlier steps may have\./, code);
+  }
+  // Per-step codes that suggest a retry name the failed step, never the whole call.
+  for (const code of ['-32011', '-32013', '-32020', 'input_target_mismatch', 'operator_input_detected']) {
+    assert.match(ERROR_HINTS[code], /retry from the failed step/, code);
+    assert.doesNotMatch(ERROR_HINTS[code], /before retrying|trying again|retry the (call|request|batch|queue)/, code);
   }
 });
 
