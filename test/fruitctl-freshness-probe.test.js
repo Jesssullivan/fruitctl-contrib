@@ -15,7 +15,18 @@ const probe = new URL('./fruitctl-freshness-probe.py', import.meta.url).pathname
 const SECRET = 'offline-probe-secret-0f3c';
 const USERNAME = 'offline-probe-user';
 
-const fakeDaemon = String.raw`#!/usr/bin/env python3
+// The fake controller starts with the absolute path of the python3 that runs
+// the probe. A Linux Nix build sandbox has no /usr/bin/env, so a
+// `#!/usr/bin/env python3` line makes execv fail with ENOENT and the probe
+// reports "daemon exited before ready (exit 1)" (TIN-4285).
+const python3 = (() => {
+  const found = spawnSync('python3', ['-I', '-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' });
+  assert.equal(found.error, undefined, 'python3 is not on PATH; the freshness probe tests need it');
+  const executable = found.stdout.trim();
+  assert.ok(path.isAbsolute(executable), `python3 reported no absolute sys.executable: ${JSON.stringify(executable)}`);
+  return executable;
+})();
+const fakeDaemonBody = String.raw`
 import base64, hashlib, json, os, struct, sys, time, zlib
 started = time.monotonic()
 argv = sys.argv[1:]
@@ -113,7 +124,7 @@ const SHORT = ['--gap-seconds', '0', '--idle-seconds', '0', '--long-idle-seconds
 function workspace() {
   const dir = mkdtempSync(path.join(tmpdir(), 'fp-'));
   const daemon = path.join(dir, 'claude-kvm-daemon');
-  writeFileSync(daemon, fakeDaemon, { mode: 0o755 });
+  writeFileSync(daemon, `#!${python3}${fakeDaemonBody}`, { mode: 0o755 });
   const bytes = readFileSync(daemon);
   const receipt = path.join(dir, 'build-receipt.json');
   writeFileSync(receipt, JSON.stringify({ status: 'passed', sourceRevision: 'a'.repeat(40),

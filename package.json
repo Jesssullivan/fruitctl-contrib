@@ -42,7 +42,7 @@
   "type": "module",
   "scripts": {
     "start": "node index.js",
-    "test:offline": "node --test --test-concurrency=1 test/*.test.js",
+    "test:offline": "sh scripts/test-offline.sh",
     "test": "node --test --test-concurrency=1 test/*.test.js",
     "docs:build": "node scripts/build-docs.mjs",
     "docs:check": "node scripts/build-docs.mjs --check",

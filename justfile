@@ -80,7 +80,7 @@ ci node="node" base="origin/main":
     runtime="$(mktemp -d /tmp/fruitctl-ci.XXXXXX)"
     trap 'rm -rf -- "$runtime"' EXIT
     export TMPDIR="$runtime"
-    "$node" --test --test-concurrency=1 test/*.test.js
+    sh scripts/test-offline.sh "$node"
     python3 scripts/release/test_native_input.py
     python3 scripts/release/test_release.py
     python3 -I -B scripts/release/test_native_release.py

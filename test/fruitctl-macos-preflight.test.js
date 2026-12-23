@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { accessSync, constants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -589,9 +590,27 @@ test('the input-source filter keeps only structure and the four named fields', (
     [{ kind: 'Keyboard Layout', name: 'U.S.' }, { kind: 'Non Keyboard Input Method', id: 'com.apple.CharacterPaletteIM' }]);
 });
 
+// The probe resets PATH to /usr/bin:/bin:/usr/sbin:/sbin, as it must on the
+// Mac. A Linux Nix build sandbox has no /usr/bin, so the text tools the probe
+// pipes through would be missing and every section would parse empty
+// (TIN-4285). Shell functions pin each one to the copy on this test's PATH.
+const PROBE_TEXT_TOOLS = ['cut', 'grep', 'head', 'sed', 'sort', 'tr'];
+function hostToolFunctions() {
+  return PROBE_TEXT_TOOLS.map(name => {
+    const found = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean)
+      .map(dir => path.join(dir, name)).find(file => {
+        try { accessSync(file, constants.X_OK); return true; } catch { return false; }
+      });
+    assert.ok(found, `${name} is not on PATH; the stubbed whole-probe test needs it`);
+    assert.doesNotMatch(found, /'/, `${name} path has a quote`);
+    return `${name}() { '${found}' "$@"; }`;
+  }).join('\n');
+}
+
 test('the whole probe runs against stubbed macOS commands and parses back', () => {
   // Shell functions shadow the commands even after the script resets PATH.
-  const stubs = `sw_vers() { printf 'ProductName:\\tmacOS\\nProductVersion:\\t26.7.1\\nBuildVersion:\\t25G313\\n'; }
+  const stubs = `${hostToolFunctions()}
+sw_vers() { printf 'ProductName:\\tmacOS\\nProductVersion:\\t26.7.1\\nBuildVersion:\\t25G313\\n'; }
 uname() { printf 'arm64\\n'; }
 stat() { printf 'operator\\n'; }
 id() { printf 'operator\\n'; }
