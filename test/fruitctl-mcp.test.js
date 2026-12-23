@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createMcpServer, McpSession, expandQueue } from '../lib/mcp/server.js';
@@ -300,7 +301,10 @@ test('real MCP errors keep native stale_screen code and data beside the compatib
   await client.connect(clientTransport);
   const result = await client.callTool({ name: 'vnc_command', arguments: { action: 'screenshot' } });
   assert.equal(result.isError, true);
-  assert.deepEqual(result.content, [{ type: 'text', text: `Error: ${message}` }]);
+  // TIN-4285: the first block is unchanged; the registered code adds a hint
+  // block with its enumerated reason and no diagnostics object.
+  assert.deepEqual(result.content, [{ type: 'text', text: `Error: ${message}` }, { type: 'text',
+    text: 'code: -32010; reason=server_silent\nnext: No fresh frame arrived. Take one more screenshot before any input.' }]);
   assert.deepEqual(result.structuredContent, { error: stale, ...undeclared });
   const queued = await session.queue({ actions: [{ action: 'wait' }, { action: 'screenshot' }] });
   assert.equal(queued.isError, true);
@@ -518,4 +522,170 @@ test('real MCP publishes zoom, wait_for_stable and expect, and validates them be
   assert.equal(bounded.isError, true);
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[0], [{ action: 'zoom', ...region, max_dimension: 640 }]);
+});
+
+// TIN-4285: the agent reads the error text, not structuredContent. The first
+// line stays `Error: message`; a registered code adds one text block with the
+// code, allowlisted data and one next step.
+function registeredCodes() {
+  const doc = readFileSync(new URL('../docs/architecture.md', import.meta.url), 'utf8');
+  const section = doc.split('\n## Error codes\n')[1].split('\n## ')[0];
+  return section.split('\n').filter(line => line.startsWith('| `'))
+    .flatMap(row => [...row.split('|')[1].matchAll(/`([^`]+)`/g)].map(([, code]) => code))
+    .map(code => /^-32\d{3}$/.test(code) ? Number(code) : code);
+}
+// The broker's default for any untyped error, and the native untyped failure.
+const UNTYPED = new Set(['operation_failed', -32000]);
+
+test('error text carries the code, allowlisted data and a next step', async () => {
+  const message = 'A system_alert dialog from UserNotificationCenter is on screen; a human must answer it';
+  const consent = Object.assign(new Error(message), { code: 'human_consent_required',
+    data: { reason: 'human_consent_required', owner: 'UserNotificationCenter', kind: 'system_alert' } });
+  const result = await new McpSession({ async execute() { throw consent; } }).command({ action: 'key_tap', key: 'a' });
+  assert.equal(result.isError, true);
+  assert.equal(result.content[0].text, `Error: ${message}`);
+  assert.equal(result.content.length, 2);
+  const hint = result.content[1].text;
+  assert.match(hint, /^code: human_consent_required; /);
+  assert.match(hint, /owner=UserNotificationCenter/);
+  assert.match(hint, /kind=system_alert/);
+  assert.match(hint, /\nnext: .*ask the human/i);
+  // Data is bounded: allowlisted keys only, numbers and short tokens only.
+  const interrupted = { code: 'input_interrupted', message: 'key_type stopped after 3 events: operator_input',
+    data: { reason: 'operator_input', posted_events: 3, value_after: 'Quarterly', app: 'com.example.Editor',
+      window: { title: 'Draft' }, ref: 'ax:1:0.2', readback: { width: 1 } } };
+  const queued = await new McpSession({ async execute() { return [{ error: interrupted }]; } })
+    .queue({ actions: [{ action: 'key_type', text: 'x' }] });
+  assert.equal(queued.content[0].text, `[1] key_type: ERROR — ${interrupted.message}`);
+  assert.equal(queued.content[1].text.split('\n')[0], 'code: input_interrupted; reason=operator_input; posted_events=3');
+  assert.match(queued.content[1].text, /\nnext: /);
+  for (const leaked of ['Quarterly', 'Editor', 'Draft', 'ax:1', 'width']) {
+    assert.ok(!queued.content[1].text.includes(leaked), `${leaked} stays out of the text`);
+  }
+  const pathReason = await new McpSession({ async execute() {
+    return [{ error: { code: -32011, message: 'refused', data: { reason: '/Users/someone/secret file' } } }];
+  } }).command({ action: 'wait' });
+  assert.equal(pathReason.content[1].text.split('\n')[0], 'code: -32011');
+  // Untyped errors stay message-only, with no hint block.
+  for (const error of [{ code: -32000, message: 'key refused' }, { code: 'operation_failed', message: 'broker' }]) {
+    const plain = await new McpSession({ async execute() { return [{ error }]; } }).command({ action: 'wait' });
+    assert.deepEqual(plain.content, [{ type: 'text', text: `Error: ${error.message}` }]);
+  }
+});
+
+test('every registered code has one next step and untyped codes have none', async () => {
+  const { errorHint, ERROR_HINTS } = await import('../lib/mcp/hints.js');
+  const codes = registeredCodes();
+  assert.ok(codes.length > 50, 'the register parsed');
+  const missing = codes.filter(code => !UNTYPED.has(code) && !errorHint(code));
+  assert.deepEqual(missing, []);
+  for (const code of UNTYPED) assert.equal(errorHint(code), undefined);
+  const unregistered = Object.keys(ERROR_HINTS).filter(key => !codes.map(String).includes(key));
+  assert.deepEqual(unregistered, []);
+  for (const code of codes.filter(code => !UNTYPED.has(code))) {
+    const text = errorHint(code);
+    assert.equal(text.split('\n').length, 2, `${code} hint is two lines`);
+    assert.ok(text.length <= 240, `${code} hint is short`);
+    assert.ok(!/[—–]/.test(text), `${code} hint has no dash`);
+  }
+});
+
+test('a thrown registered code reaches structuredContent on every tool', async (t) => {
+  let thrown;
+  const { server } = createMcpServer({ executor: {
+    async execute() { throw thrown; },
+    async release() { throw thrown; },
+  } });
+  const client = new Client({ name: 'offline-thrown-code-fixture', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const calls = [
+    ['vnc_command', { action: 'screenshot' }, result => result.structuredContent.error.code],
+    ['action_queue', { actions: [{ action: 'wait' }] }, result => result.structuredContent.error.code],
+    ['computer', { action: 'screenshot' }, result => result.structuredContent.code],
+    ['task_complete', { summary: 'done' }, result => result.structuredContent?.error?.code],
+  ];
+  for (const code of registeredCodes().filter(code => !UNTYPED.has(code))) {
+    thrown = Object.assign(new Error(`thrown ${code}`), { code });
+    for (const [name, args, read] of calls) {
+      const result = await client.callTool({ name, arguments: args });
+      assert.equal(result.isError, true, `${name} ${code}`);
+      assert.equal(read(result), code, `${name} keeps ${code}`);
+      if (name !== 'computer') {
+        assert.match(result.content.at(-1).text, new RegExp(`^code: ${code}\\b`), `${name} ${code} text`);
+      }
+    }
+  }
+  // input_not_ready keeps its integer code and bounded remaining_ms when thrown.
+  thrown = Object.assign(new Error('Input not ready'), { code: -32013,
+    data: { reason: 'input_not_ready', remaining_ms: 1700, host: 'mac.example' } });
+  const notReady = await client.callTool({ name: 'vnc_command', arguments: { action: 'screenshot' } });
+  assert.deepEqual(notReady.structuredContent.error,
+    { code: -32013, message: 'Input not ready', data: { reason: 'input_not_ready', remaining_ms: 1700 } });
+  // An untyped error, including the broker's operation_failed default, stays message-only.
+  for (const code of [undefined, 'operation_failed', 'ECONNRESET']) {
+    thrown = Object.assign(new Error('transport disconnected'), code ? { code } : {});
+    for (const [name, args] of calls.filter(([name]) => name !== 'computer')) {
+      const result = await client.callTool({ name, arguments: args });
+      assert.equal(result.structuredContent.error.code, undefined, `${name} drops ${code}`);
+      assert.equal(result.content.length, 1, `${name} ${code} adds no hint`);
+    }
+  }
+});
+
+test('a single-step computer error keeps its message-only text', async () => {
+  const replies = [
+    [{ action: 'screenshot' }, { code: -32010, message: 'no fresh frame', data: { reason: 'server_silent' } }],
+    [{ action: 'left_click', coordinate: [10, 10] }, { code: 'human_consent_required', message: 'dialog on screen',
+      data: { reason: 'human_consent_required', owner: 'UserNotificationCenter', kind: 'system_alert' } }],
+  ];
+  for (const [input, error] of replies) {
+    const session = new McpSession({ async execute(actions) { return actions.map(() => ({ error })); } });
+    const result = await session.computer(input);
+    assert.equal(result.isError, true, input.action);
+    assert.deepEqual(result.content, [{ type: 'text', text: `Error: ${error.message}` }], input.action);
+    assert.equal(result.structuredContent.code, error.code, input.action);
+  }
+  // An interrupted Host input keeps its readback image, still with no hint block.
+  const interrupted = { code: 'input_interrupted', message: 'interrupted',
+    data: { reason: 'operator_input', posted_events: 1, readback: { image: 'cG5n', mimeType: 'image/png' } } };
+  const session = new McpSession({ async execute() { return [{ error: interrupted }]; } });
+  const result = await session.computer({ action: 'left_click', coordinate: [10, 10] });
+  assert.deepEqual(result.content, [{ type: 'text', text: 'Error: interrupted' },
+    { type: 'image', data: 'cG5n', mimeType: 'image/png' }]);
+});
+
+test('a refused queue step names that step, not the whole queue, as unsent', async () => {
+  const notReady = { code: -32013, message: 'Input not ready',
+    data: { reason: 'input_not_ready', remaining_ms: 1700 } };
+  const session = new McpSession({ async execute() { return [success(), { error: notReady }]; } });
+  const result = await session.queue({ actions: [{ action: 'key_type', text: 'abc' },
+    { action: 'key_tap', key: 'return' }] });
+  assert.equal(result.isError, true);
+  const hint = result.content.at(-1).text;
+  assert.equal(hint.split('\n')[0], 'code: -32013; reason=input_not_ready; remaining_ms=1700');
+  assert.match(hint, /\nnext: This step sent no input\./);
+  assert.match(hint, /retry from the failed step/);
+  // Codes a Host or daemon raises per action never claim the whole call sent nothing.
+  const { ERROR_HINTS } = await import('../lib/mcp/hints.js');
+  for (const code of ['-32011', '-32013', 'input_screen_edge']) {
+    assert.doesNotMatch(ERROR_HINTS[code], /^(No input was sent|Nothing was sent|Input was refused before any event)/, code);
+    assert.match(ERROR_HINTS[code], /^This step sent no input\. If it was part of a queue, earlier steps may have\./, code);
+  }
+  // Per-step codes that suggest a retry name the failed step, never the whole call.
+  for (const code of ['-32011', '-32013', '-32020', 'input_target_mismatch', 'operator_input_detected']) {
+    assert.match(ERROR_HINTS[code], /retry from the failed step/, code);
+    assert.doesNotMatch(ERROR_HINTS[code], /before retrying|trying again|retry the (call|request|batch|queue)/, code);
+  }
+});
+
+test('a reserved expectation refusal carries the unsupported_expectation hint', async () => {
+  const session = new McpSession({ async execute() { throw new Error('not reached'); } });
+  const result = await session.queue({ actions: [
+    { action: 'mouse_click', x: 1, y: 1, expect: { ax_exists: 'Save' } }] });
+  assert.equal(result.content.length, 2);
+  assert.equal(result.content[1].text.split('\n')[0], 'code: unsupported_expectation');
+  assert.match(result.content[1].text, /\nnext: Remove expect from this step/);
 });

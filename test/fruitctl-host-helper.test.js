@@ -419,9 +419,12 @@ test('broker keeps release-unconfirmed and sanitized capture cause with partial 
       assert.equal(result.content[0].text, kind === 'command' ? `Error: ${message}` :
         `[1] wait: input acknowledged\n[2] screenshot: ERROR — ${message}`);
       // The failed Host route stays labelled host; its indicator is unattested.
+      // TIN-4285: the thrown release_unconfirmed keeps its registered code.
+      const error = { code: 'release_unconfirmed', message };
       if (kind === 'queue') assert.deepEqual(result.structuredContent, { completed: 1, failedIndex: 2,
-        error: { message }, route: 'host', indicator: 'unknown' });
-      else assert.deepEqual(result.structuredContent, { error: { message }, route: 'host', indicator: 'unknown' });
+        error, route: 'host', indicator: 'unknown' });
+      else assert.deepEqual(result.structuredContent, { error, route: 'host', indicator: 'unknown' });
+      assert.match(result.content.at(-1).text, /^code: release_unconfirmed\nnext: .*fruitctl reconcile/);
       assert.deepEqual(vnc.calls.map(action => action.action), kind === 'command' ? [] : ['wait']);
       assert.equal(host.requests.filter(request => request.action === 'capture').length, 1);
       await assert.rejects(client.execute([{ action: 'key_tap', key: 'tab' }]), error => {
@@ -452,6 +455,8 @@ test('a local helper deadline is named as the cause of an unconfirmed release', 
   assert.equal(result.isError, true);
   assert.equal(result.content[0].text, 'Error: Target input release is unconfirmed; reconcile the target ' +
     'before restarting its broker; firstCause=host_helper/deadline; cause=Host-helper receipt deadline exceeded');
+  assert.equal(result.structuredContent.error.code, 'release_unconfirmed');
+  assert.match(result.content[1].text, /^code: release_unconfirmed\n/);
 });
 
 test('configured helper screenshots use owned SCK PNG and retain ownership indication, never raw VNC', async () => {
