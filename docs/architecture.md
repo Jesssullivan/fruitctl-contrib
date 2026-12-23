@@ -612,16 +612,19 @@ MCP server share one error `code` field. Numeric codes are JSON-RPC and belong
 to the native processes; the broker only relays them, except that the Host
 route raises `-32013` itself with the daemon's meaning. Broker codes are
 strings. This table is the register: a new code is added here in the same
-change that raises it, and `test/fruitctl-error-codes.test.js` fails on a code
-in `lib/`, `ClaudeKVM-Daemon/` or `FruitctlHost/` that is missing. `-32001` to
-`-32009`, `-32015` to `-32019` and `-32021` upward are unassigned.
+change that raises it. `test/fruitctl-error-codes.test.js` fails on a missing
+code raised in `lib/`, `tools/`, `bin/` or `index.js`, and on a missing numeric
+code in `ClaudeKVM-Daemon/` or `FruitctlHost/`. It also fails on a row no
+source raises, unless the test lists it as reserved with a reason. Installer
+and doctor findings in `lib/install/` are not error codes and are not scanned.
+`-32001` to `-32009`, `-32015` to `-32019` and `-32021` upward are unassigned.
 
 | Code | Raised by | Meaning |
 | --- | --- | --- |
 | `-32700` | daemon | Request line is not JSON |
 | `-32600` | daemon, Host | Invalid request, including one over the line limit |
 | `-32601` | daemon, Host | Unknown method (Host: `unsupported_host_action`) |
-| `-32602`, `-32603` | Host-route diagnostics | Native reply codes retained in fixed first-cause metadata. Emission by the shipped controller remains unverified |
+| `-32602`, `-32603` | Host-route diagnostics | Native reply codes retained in fixed first-cause metadata. Emission by the shipped controller remains unverified. Reserved: no daemon or Host source in this repository emits them |
 | `-32000` | daemon, Host | Untyped failure; no `data` |
 | `-32010` | daemon | `stale_screen`: no fresh complete frame; `data.reason`, `data.diagnostics` |
 | `-32011` | daemon | Input refused before any event; `data.reason` |
@@ -629,7 +632,9 @@ in `lib/`, `ClaudeKVM-Daemon/` or `FruitctlHost/` that is missing. `-32001` to
 | `-32013` | daemon, Host route | `input_not_ready`: settle time does not fit the deadline; no event written |
 | `-32014` | daemon | `clipboard_unavailable`: `clipboard_read` failed or is off; `data.reason` |
 | `-32020` | Host route | A per-call Host refusal on the wire; its typed code is `data.code`, which MCP reports as the error code |
-| `unsupported_action` | broker, MCP | The backend does not offer the action |
+| `unsupported_action` | broker, MCP, `computer` alias | The backend does not offer the action |
+| `invalid_arguments` | `computer` alias | The alias call's arguments are malformed; no input was sent |
+| `unsupported_key` | `computer` alias | A key name has no mapping; no input was sent |
 | `unsupported_on_route` | broker | The action exists only on the other route |
 | `unsupported_expectation` | MCP | The step cannot carry the requested `expect` |
 | `invalid_deadline` | broker | `timeoutMs` is not a positive number of milliseconds |
