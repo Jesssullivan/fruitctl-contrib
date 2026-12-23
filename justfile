@@ -63,24 +63,29 @@ check:
 # Runs the Node suite, the three Python release tests, the docs check and
 # `git diff --check` on the commits since the merge base with `base` and on the
 # tree. Some Node tests still spawn ssh from PATH, so a stub ssh that makes no
-# connection comes first on PATH. Node 24 must be first on PATH.
+# connection comes first on PATH. Node 24 must be first on PATH, or be the
+# first argument. Arguments are positional: `just ci /path/to/node origin/main`.
+# just passes `node=PATH` to the recipe as a literal value, so a `node=` or
+# `base=` prefix is stripped here and `just ci node=/path/to/node` works too.
 # Quote the last lines of its output in the pull request body.
 # Offline Linux gate while GitHub Actions is off: no Mac, no network, no desktop.
 ci node="node" base="origin/main":
     #!/usr/bin/env bash
     set -euo pipefail
+    node={{quote(node)}}; node="${node#node=}"
+    base={{quote(base)}}; base="${base#base=}"
     export PATH="{{justfile_directory()}}/test/support/stub-bin:$PATH"
     echo "just ci: stub ssh from test/support/stub-bin is first on PATH"
     # A short private path keeps fixture Unix sockets within Linux limits.
     runtime="$(mktemp -d /tmp/fruitctl-ci.XXXXXX)"
     trap 'rm -rf -- "$runtime"' EXIT
     export TMPDIR="$runtime"
-    {{quote(node)}} --test --test-concurrency=1 test/*.test.js
+    "$node" --test --test-concurrency=1 test/*.test.js
     python3 scripts/release/test_native_input.py
     python3 scripts/release/test_release.py
     python3 -I -B scripts/release/test_native_release.py
-    {{quote(node)}} scripts/build-docs.mjs --check
-    git diff --check "$(git merge-base {{quote(base)}} HEAD)" HEAD
+    "$node" scripts/build-docs.mjs --check
+    git diff --check "$(git merge-base "$base" HEAD)" HEAD
     git diff --check HEAD
     echo "just ci: all offline suites passed (local, non-qualifying)"
 

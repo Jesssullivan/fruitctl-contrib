@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createMcpServer, McpSession, expandQueue } from '../lib/mcp/server.js';
+import { registeredCode } from '../lib/mcp/hints.js';
 import { NdjsonParser, ResponseBudget, responseMetadata, validateResponse,
   encodeRequest, MAX_REQUEST_FRAME_BYTES } from '../lib/mcp/protocol.js';
 
@@ -578,7 +579,8 @@ test('every registered code has one next step and untyped codes have none', asyn
   const codes = registeredCodes();
   assert.ok(codes.length > 50, 'the register parsed');
   const missing = codes.filter(code => !UNTYPED.has(code) && !errorHint(code));
-  assert.deepEqual(missing, []);
+  assert.deepEqual(missing, [],
+    `registered in docs/architecture.md with no ERROR_HINTS entry in lib/mcp/hints.js: ${missing.join(', ')}`);
   for (const code of UNTYPED) assert.equal(errorHint(code), undefined);
   const unregistered = Object.keys(ERROR_HINTS).filter(key => !codes.map(String).includes(key));
   assert.deepEqual(unregistered, []);
@@ -608,6 +610,9 @@ test('a thrown registered code reaches structuredContent on every tool', async (
     ['task_complete', { summary: 'done' }, result => result.structuredContent?.error?.code],
   ];
   for (const code of registeredCodes().filter(code => !UNTYPED.has(code))) {
+    // Without a hint, registeredCode() returns undefined and thrownError() drops the code.
+    assert.notEqual(registeredCode(code), undefined,
+      `${code} is registered in docs/architecture.md but has no ERROR_HINTS entry in lib/mcp/hints.js`);
     thrown = Object.assign(new Error(`thrown ${code}`), { code });
     for (const [name, args, read] of calls) {
       const result = await client.callTool({ name, arguments: args });
