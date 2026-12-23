@@ -289,6 +289,44 @@ function openaiSteps(input) {
   }
 }
 
+// ── Host input target ────────────────────────────────────────────────────────
+// A Host target with several hostInput applications needs `app` on each input
+// step, and `window` gates the focused window. The alias copies both onto the
+// steps that take them, as vnc_command would, and adds no default. The broker
+// alone decides whether that app is allowed.
+const APP_BUNDLE = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$/;
+// Fruitctl input steps that take app and window (tools/index.js HOST_APP_ACTIONS).
+const TARGETED_STEPS = new Set(['mouse_click', 'mouse_double_click', 'triple_click', 'mouse_move',
+  'mouse_drag', 'scroll', 'key_tap', 'key_combo', 'key_type']);
+// Steps that send no input, so they need no target.
+const UNTARGETED_STEPS = new Set(['screenshot', 'wait', 'zoom', 'cursor_position']);
+
+function inputTarget(input, action) {
+  const target = {};
+  if (input.app !== undefined) {
+    if (typeof input.app !== 'string' || input.app.length > 255 || !APP_BUNDLE.test(input.app)) {
+      throw invalid(action, 'app must be an application bundle identifier');
+    }
+    target.app = input.app;
+  }
+  if (input.window !== undefined) {
+    if (typeof input.window !== 'string' || !input.window.length || input.window.length > 256) {
+      throw invalid(action, 'window must be a window title of 1 to 256 characters');
+    }
+    target.window = input.window;
+  }
+  return target;
+}
+
+function targetSteps(plan, target) {
+  if (!Object.keys(target).length) return;
+  const untargetable = plan.steps.find(step => !TARGETED_STEPS.has(step.action) && !UNTARGETED_STEPS.has(step.action));
+  if (untargetable) {
+    throw invalid(plan.action, `app and window do not apply to ${untargetable.action}, which this action needs`);
+  }
+  plan.steps = plan.steps.map(step => TARGETED_STEPS.has(step.action) ? { ...step, ...target } : step);
+}
+
 /**
  * Translate one alias call into a Fruitctl plan without executing anything.
  * Returns {shape, action, steps}; throws ComputerAliasError for refusals.
@@ -307,6 +345,7 @@ export function translateComputerAction(input) {
     throw invalid('unknown', 'action must be an Anthropic action name or an OpenAI action object with type');
   }
   if (plan.steps.length > MAX_ALIAS_STEPS) throw invalid(plan.action, `translation exceeds ${MAX_ALIAS_STEPS} steps`);
+  targetSteps(plan, inputTarget(input, plan.action));
   return plan;
 }
 
@@ -351,6 +390,8 @@ export function computerTool() {
       `OpenAI: action is an object {type: ${OPENAI_ACTIONS.join('|')}, ...}, e.g.`,
       '  {type:"click",button,x,y}, {type:"drag",path:[{x,y},...]}, {type:"keypress",keys:[...]},',
       '  {type:"scroll",x,y,scroll_x,scroll_y}.',
+      'Both shapes: optional app (bundle ID) and window (focused window title) name the Host',
+      '  route input target. A target with several hostInput applications needs app.',
       '',
       'Actions the connected backend does not advertise fail with code unsupported_action.',
       'Results carry route and indicator labels. Verify input with a new screenshot.',
@@ -367,6 +408,9 @@ export function computerTool() {
       scroll_amount: z.number().optional().describe('Anthropic scroll ticks (1-20, default 3)'),
       duration: z.number().optional().describe('Seconds for wait or hold_key (0.05-10)'),
       region: z.array(z.number()).optional().describe('Anthropic zoom region [x0, y0, x1, y1]'),
+      app: z.string().optional()
+        .describe('Host route input: target application bundle ID (default: the only hostInput application)'),
+      window: z.string().optional().describe('Host route input: the focused window title the action requires'),
     },
   };
 }

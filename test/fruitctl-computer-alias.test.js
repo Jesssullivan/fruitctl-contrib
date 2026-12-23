@@ -465,3 +465,75 @@ test('a capability probe and its batch share one tool deadline', async () => {
   assert.match(refused.content[0].text, /timed out after 50ms/);
   assert.deepEqual(budgets, ['health']);
 });
+
+// TIN-4285: a Host target with several hostInput applications needs app on
+// every input step. The alias carries app and window onto its input steps and
+// adds no default; the broker still owns the allowlist.
+test('alias input steps carry app and window', () => {
+  const target = { app: 'com.example.app', window: 'Main' };
+  assert.deepEqual(steps({ action: 'left_click', coordinate: [1, 2], ...target }),
+    [{ action: 'mouse_click', x: 1, y: 2, button: 'left', ...target }]);
+  assert.deepEqual(steps({ action: 'right_click', coordinate: [1, 2], text: 'shift', app: target.app }),
+    [{ action: 'mouse_click', x: 1, y: 2, button: 'right', modifiers: ['shift'], app: target.app }]);
+  assert.deepEqual(steps({ action: 'key', text: 'cmd+a Delete', ...target }),
+    [{ action: 'key_combo', keys: ['cmd', 'a'], ...target }, { action: 'key_tap', key: 'delete', ...target }]);
+  assert.deepEqual(steps({ action: 'type', text: 'hi', ...target }), [{ action: 'key_type', text: 'hi', ...target }]);
+  assert.deepEqual(steps({ action: 'left_click_drag', start_coordinate: [1, 2], coordinate: [3, 4], ...target }),
+    [{ action: 'mouse_drag', x: 1, y: 2, toX: 3, toY: 4, ...target }]);
+  assert.deepEqual(steps({ action: 'scroll', coordinate: [1, 2], scroll_direction: 'down', ...target }),
+    [{ action: 'scroll', x: 1, y: 2, direction: 'down', amount: 3, ...target }]);
+  assert.deepEqual(steps({ action: { type: 'click', x: 5, y: 6 }, ...target }),
+    [{ action: 'mouse_click', x: 5, y: 6, button: 'left', ...target }]);
+  assert.deepEqual(steps({ action: { type: 'keypress', keys: ['CTRL', 'A'] }, app: target.app }),
+    [{ action: 'key_combo', keys: ['ctrl', 'a'], app: target.app }]);
+  // Observation and waits name no input target, so they stay unchanged.
+  assert.deepEqual(steps({ action: 'screenshot', ...target }), [{ action: 'screenshot' }]);
+  assert.deepEqual(steps({ action: 'wait', ...target }), [{ action: 'wait' }]);
+  // Every carried step passes the vnc_command parameter rules.
+  for (const step of steps({ action: 'key', text: 'cmd+a Delete', ...target })) validateActionParameters(step);
+});
+
+test('an alias call without app or window adds no default', () => {
+  for (const input of [
+    { action: 'left_click', coordinate: [1, 2] },
+    { action: 'key', text: 'cmd+a Delete' },
+    { action: { type: 'click', x: 5, y: 6 } },
+  ]) {
+    for (const step of steps(input)) {
+      assert.equal('app' in step, false, `${step.action} gained an app`);
+      assert.equal('window' in step, false, `${step.action} gained a window`);
+    }
+  }
+});
+
+test('malformed app or window, or a step that cannot carry them, is a typed refusal', () => {
+  refusal(() => translateComputerAction({ action: 'left_click', coordinate: [1, 2], app: 'not a bundle' }),
+    'invalid_arguments', 'left_click');
+  refusal(() => translateComputerAction({ action: 'left_click', coordinate: [1, 2], app: 'a'.repeat(256) }),
+    'invalid_arguments', 'left_click');
+  refusal(() => translateComputerAction({ action: 'left_click', coordinate: [1, 2], window: '' }),
+    'invalid_arguments', 'left_click');
+  refusal(() => translateComputerAction({ action: 'left_click', coordinate: [1, 2], window: 'w'.repeat(257) }),
+    'invalid_arguments', 'left_click');
+  // A held key or a multi-point drag has steps that take no app. Sending them
+  // without the named target would be input the caller did not ask for.
+  refusal(() => translateComputerAction({ action: 'hold_key', text: 'shift', duration: 0.1, app: 'com.example.app' }),
+    'invalid_arguments', 'hold_key');
+  refusal(() => translateComputerAction({ action: { type: 'drag', path: [{ x: 1, y: 1 }, { x: 2, y: 2 }, { x: 3, y: 3 }] },
+    window: 'Main' }), 'invalid_arguments', 'drag');
+});
+
+test('the computer tool passes app and window through to the batch', async t => {
+  const executor = fakeExecutor({ presentation: HOST_PRESENT });
+  const { client, computer } = await connect(t, executor);
+  const schema = (await client.listTools()).tools.find(tool => tool.name === 'computer').inputSchema;
+  assert.ok(schema.properties.app && schema.properties.window, 'computer schema lists app and window');
+  const clicked = await computer({ action: 'left_click', coordinate: [1, 2], app: 'com.example.app', window: 'Main' });
+  assert.notEqual(clicked.isError, true);
+  const plain = await computer({ action: 'left_click', coordinate: [1, 2] });
+  assert.notEqual(plain.isError, true);
+  assert.deepEqual(executor.batches, [
+    [{ action: 'mouse_click', x: 1, y: 2, button: 'left', app: 'com.example.app', window: 'Main' }],
+    [{ action: 'mouse_click', x: 1, y: 2, button: 'left' }],
+  ]);
+});
