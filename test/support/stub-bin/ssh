@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Stub ssh for `just ci`. Some Node tests still spawn ssh from PATH. This stub
+# makes no connection: it refuses the way ssh does when a host is unreachable.
+# Set FRUITCTL_STUB_SSH_LOG to a file path to record each call.
+if [ -n "${FRUITCTL_STUB_SSH_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "$FRUITCTL_STUB_SSH_LOG"
+fi
+echo "fruitctl stub ssh: no connection is made under just ci" >&2
+exit 255
