@@ -185,6 +185,64 @@ test('a link whose attach stops answering the probe is retired as unresponsive',
   await waitUntil(() => relay.health().state === 'up', 'a probe answer confirms an attach without hello');
 });
 
+test('a probed attach that then reads nothing ends as idle; an unprobed one stays', async t => {
+  // The attach watch timer is unref'd, so hold the loop open while it runs.
+  const hold = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(hold));
+  let clock = 0;
+  const probed = { input: new PassThrough(), output: new PassThrough() };
+  probed.output.resume();
+  const mux = await attachMux({ ...probed, socketPath: '/nonexistent', idleMs: 100, checkMs: 2, now: () => clock });
+  clock += 1000;
+  await delay(10);
+  assert.equal(mux.channels.size, 0);
+  let settled = null;
+  void mux.done.then(reason => { settled = reason; });
+  await delay(10);
+  assert.equal(settled, null, 'no probe yet, so silence never ends the attach (older relays)');
+  writeFrame(probed.input, { v: 1, channel: '', kind: 'packet', packet: { kind: 'probe' } });
+  await delay(10);
+  assert.equal(settled, null, 'a fresh probe resets the idle clock');
+  clock += 100;
+  assert.equal(await mux.done, 'idle');
+
+  const orphan = { input: new PassThrough(), output: new PassThrough() };
+  orphan.output.resume();
+  let alive = true;
+  const parentWatched = await attachMux({ ...orphan, socketPath: '/nonexistent', checkMs: 2, parentAlive: () => alive });
+  alive = false;
+  assert.equal(await parentWatched.done, 'parent_gone');
+
+  const ended = { input: new PassThrough(), output: new PassThrough() };
+  ended.output.resume();
+  const endedMux = await attachMux({ ...ended, socketPath: '/nonexistent' });
+  ended.input.end();
+  assert.equal(await endedMux.done, 'input_end');
+});
+
+test('a probed attach reading a slow large frame is not idle', async t => {
+  const hold = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(hold));
+  let clock = 0;
+  const link = { input: new PassThrough(), output: new PassThrough() };
+  link.output.resume();
+  const mux = await attachMux({ ...link, socketPath: '/nonexistent', idleMs: 100, checkMs: 2, now: () => clock });
+  let settled = null;
+  void mux.done.then(reason => { settled = reason; });
+  writeFrame(link.input, { v: 1, channel: '', kind: 'packet', packet: { kind: 'probe' } });
+  await delay(10);
+  // One frame arrives in pieces, each before the idle limit, and the whole
+  // frame takes longer than the limit. Bytes, not frames, show the link is up.
+  for (let piece = 0; piece < 5; piece += 1) {
+    clock += 60;
+    link.input.write('{"v":1,"channel":"slow","kind":"packet","packet":{"kind":"open","pad":"' + 'x'.repeat(1024));
+    await delay(10);
+    assert.equal(settled, null, 'bytes in flight keep the attach alive');
+  }
+  mux.close();
+  assert.equal(await mux.done, 'closed');
+});
+
 test('losing an answered link fails in-flight work as uncertain and never replays it', async t => {
   const { relay, socketPath, children } = await supervisedRelay(t);
   const executor = openExecutor(socketPath);
@@ -209,8 +267,8 @@ test('losing an answered link fails in-flight work as uncertain and never replay
   assert.deepEqual(children[1].packets, [], 'the uncertain click is not replayed');
 });
 
-test('a bridge loss reaches the agent as a typed MCP code, in flight and on every later call', async t => {
-  const { socketPath, children } = await supervisedRelay(t);
+test('a bridge loss reaches the agent as a typed MCP code; a later call reconnects once without replay', async t => {
+  const { relay, socketPath, children } = await supervisedRelay(t);
   const executor = openExecutor(socketPath);
   await waitUntil(() => children[0].packets.length === 1, 'open forwarded');
   children[0].reply(children[0].packets[0].channel, { v: 1, kind: 'opened', clientId: 'fixture' });
@@ -224,15 +282,31 @@ test('a bridge loss reaches the agent as a typed MCP code, in flight and on ever
   assert.equal(inFlight.isError, true);
   assert.equal(inFlight.structuredContent.error.code, 'bridge_lost');
 
-  // The session does not reopen; its next call names the same cause instead
-  // of an untyped "closed", and nothing reaches any link.
+  // TIN-8604: the next call opens one new relay connection. While the bridge
+  // is still down the relay answers it at once as not delivered.
   const later = await session.command({ action: 'screenshot' });
-  assert.equal(later.structuredContent.error.code, 'bridge_lost');
-  assert.match(later.structuredContent.error.message, /uncertain/);
+  assert.equal(later.structuredContent.error.code, 'bridge_unreachable');
+  assert.match(later.structuredContent.error.message, /not delivered/);
   assert.equal(children[0].packets.length, 2);
+
+  // Once the bridge is back, a later call is a new session on the new link.
+  await waitUntil(() => children.length === 2, 'successor spawned');
+  children[1].hello();
+  await waitUntil(() => relay.health().state === 'up', 'successor up');
+  const reopened = session.command({ action: 'screenshot' });
+  await waitUntil(() => children[1].packets.length === 1, 'open on the new link');
+  assert.equal(children[1].packets[0].packet.kind, 'open');
+  children[1].reply(children[1].packets[0].channel, { v: 1, kind: 'opened', clientId: 'fixture-2' });
+  await waitUntil(() => children[1].packets.length === 2, 'execute on the new link');
+  const sent = children[1].packets[1].packet;
+  assert.deepEqual(sent.actions.map(action => action.action), ['screenshot'], 'the lost wait is not replayed');
+  children[1].reply(children[1].packets[1].channel, { v: 1, kind: 'result', id: sent.id,
+    responses: [{ result: { detail: 'screenshot' } }] });
+  const answered = await reopened;
+  assert.notEqual(answered.isError, true);
 });
 
-test('broker_unavailable is reserved for a socket that never connected', async t => {
+test('broker_unavailable is reserved for a connection that never opened', async t => {
   const root = await directory(t);
   const absent = new BrokerExecutor({ socketPath: path.join(root, 'absent.sock'), target: 'desktop' });
   await assert.rejects(absent.opened, error => error.code === 'broker_unavailable');

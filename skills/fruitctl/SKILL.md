@@ -33,6 +33,24 @@ read-only checks of the target over SSH.
   similar) explain why windows may move or typed text may change. Expect that
   behaviour and verify each result with a fresh screenshot.
 
+## Quick loop
+
+Most tasks need four calls. Spend more only when a result is uncertain.
+
+1. `vnc_command health`: route, display and `input_ready`. Stop on a failure.
+2. Look once. On the Host route prefer `ax_snapshot`, which returns text and
+   element refs and costs less than a frame. Use `screenshot` for layout or
+   pixels.
+3. Act in one `action_queue` batch. Use `click_element` and
+   `set_element_value` with refs before coordinates, and give each step an
+   `expect` so the batch stops at the first unmet step.
+4. Verify with one fresh observation, then end with `task_complete` or
+   `task_failed`. Ending releases the lease and the indicator for the next
+   agent.
+
+Leave the operator's screen alone while they use it. Read it, report, and ask
+before any input.
+
 ## Control
 
 Observe with `vnc_command` action `health`, then `screenshot`. Every result's
@@ -68,8 +86,14 @@ From a Linux seat the MCP server reaches the Mac through an SSH relay. Codes
 while work may have been in flight: input was not replayed, and whether it ran
 is unknown, so take a screenshot before repeating anything. Any other
 `bridge_*` code, or `broker_unavailable`, means the request was not
-delivered. That MCP session stays failed; report the code and ask for the
-server to be reconnected rather than retrying in a loop.
+delivered. After `bridge_lost`, any other not-delivered code or a plain
+"execution is uncertain" close, the next call opens one new connection. It is
+a new session and holds no lease. A VNC route refuses input until a screenshot
+succeeds. A Host route does not, so take a screenshot before any input. If
+that call fails too, report the code and wait; do not retry in a loop.
+`bridge_protocol`, `bridge_unconfirmed`, `release_unconfirmed` or an untyped
+`Broker executor closed` keep the session failed: report it and ask the
+operator, who reconciles the target or reconnects the server.
 
 Inspect the current
 image and its scaled coordinates, perform authorized bounded input, and obtain

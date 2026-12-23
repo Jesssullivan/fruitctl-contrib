@@ -117,8 +117,15 @@ configPath = values.config || defaultConfigPath();
     });
   } else if (command === 'attach') {
     if (!values.mux) throw new Error('Attach requires --mux; agents use mcp --target PROFILE');
-    const { attachMux } = await import('../lib/broker/relay.mjs');
-    await attachMux({ socketPath });
+    const { attachMux, ATTACH_IDLE_MS } = await import('../lib/broker/relay.mjs');
+    const parent = process.ppid;
+    const mux = await attachMux({ socketPath, idleMs: ATTACH_IDLE_MS,
+      parentAlive: () => process.ppid === parent });
+    const reason = await mux.done;
+    if (reason !== 'input_end') process.stderr.write(`Fruitctl attach: ${reason}; exiting\n`);
+    // Exit at once: the link is gone, and a stray handle must not keep an
+    // orphaned attach running after its sshd has died.
+    process.exit(0);
   } else if (command === 'reconcile') {
     const { BrokerExecutor } = await import('../lib/broker/client.mjs');
     const executor = new BrokerExecutor({ socketPath, target: values.target });
