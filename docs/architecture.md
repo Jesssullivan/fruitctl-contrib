@@ -684,6 +684,14 @@ does not, so the agent takes one first. `bridge_protocol`,
 `bridge_unconfirmed`, `release_unconfirmed` and invalid broker frames keep the
 client failed until the operator reconnects it.
 
+A failed MCP result keeps its first text line, `Error: message` or the queue's
+`[n] action: ERROR` line. A registered code adds one more text block:
+`code: <code>`, the code's allowlisted data, then `next:` and one step from
+`lib/mcp/hints.js`. That data holds numbers and single-word tokens only, never
+screen text, window titles, app identifiers, paths or secret refs. A thrown
+error keeps any registered code. `-32000`, `operation_failed` and an error
+with no code stay message-only. The `computer` alias text is unchanged.
+
 "Host route" is the broker's host-helper executor; "Host" is FruitctlHost
 itself. A string code raised by the broker before admission (lane, secret,
 clipboard, sentinel or a Host route check) means nothing was sent and the
