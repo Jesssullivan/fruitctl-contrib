@@ -23,22 +23,46 @@ function recipeBody(justfile, name) {
   return body.join('\n');
 }
 
-test('the ci recipe runs the offline job', () => {
+// The recipe body without blank lines and shell comments, so a commented-out
+// suite line does not count as run.
+function ciCommands() {
   const body = recipeBody(fs.readFileSync(path.join(root, 'justfile'), 'utf8'), 'ci');
+  if (body === null) return null;
+  return body.split('\n').map(line => line.trim())
+    .filter(line => line !== '' && !line.startsWith('#')).join('\n');
+}
+
+test('the ci recipe runs the offline job', () => {
+  const body = ciCommands();
   assert.ok(body, 'justfile has no ci recipe');
+  assert.match(body, /^set -euo pipefail$/m, 'ci recipe does not stop on the first failed suite');
   for (const command of [
     'test/*.test.js',
     'scripts/release/test_native_input.py',
     'scripts/release/test_release.py',
     'scripts/release/test_native_release.py',
     'scripts/build-docs.mjs --check',
-    'git diff --check',
   ]) {
     assert.ok(body.includes(command), `ci recipe does not run ${command}`);
   }
-  assert.match(body, /PATH="[^"]*test\/support\/stub-bin:\$PATH"/,
-    'ci recipe does not put the stub ssh first on PATH');
+  assert.ok(body.includes('export PATH="{{justfile_directory()}}/test/support/stub-bin:$PATH"'),
+    'ci recipe does not put the stub ssh from this checkout first on PATH');
   assert.match(body, /echo [^\n]*stub ssh/, 'ci recipe does not say it uses the stub ssh');
+  // A PATH stub cannot catch a spawn of /usr/bin/ssh by absolute path.
+  assert.doesNotMatch(body, /no test reaches the real ssh/,
+    'ci recipe claims more than a PATH stub can prove');
+});
+
+test('the ci recipe checks whitespace in the commits, not only the tree', () => {
+  const body = ciCommands();
+  assert.ok(body, 'justfile has no ci recipe');
+  // A bare `git diff --check` reads only uncommitted changes, so on a clean
+  // head it checks nothing the branch committed.
+  assert.match(body, /git diff --check "\$\(git merge-base \S+ HEAD\)" HEAD/,
+    'ci recipe does not check the commits from the merge base to HEAD');
+  assert.match(body, /^git diff --check HEAD$/m,
+    'ci recipe does not check uncommitted changes against HEAD');
+  assert.doesNotMatch(body, /^git diff --check$/m, 'ci recipe still runs a bare git diff --check');
 });
 
 test('the stub ssh refuses without a network call', () => {
