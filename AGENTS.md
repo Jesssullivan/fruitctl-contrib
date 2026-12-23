@@ -28,6 +28,19 @@ Canonical documentation: https://fruitctl.clients.xoxd.ai/.
 - No GUI/agent binary probes, broad process cleanup, secret output, home-root
   deletion, instruction overrides, or in-repo archive trees.
 
+## Contributing
+
+- Work on a branch of a personal fork named `type/TIN-NNNN-slug-yyyymmdd`.
+  Open the pull request against xoxd-ai/fruitctl `main`.
+- Name the TIN ticket in every commit subject.
+- Every commit is signed. Add no AI attribution trailer.
+- Merge by merge commit, after one independent review of the head.
+- Run `just ci` on the head and quote its result in the pull request body.
+  It runs offline on Linux. It is local evidence, not a hosted check.
+- A change to a Swift file also needs the native lane on an Apple Silicon Mac,
+  not Neo: `just build-native` with its XCTest schemes. Name the result in the
+  body.
+
 ## Parallel ownership
 
 `stream | owner | paths | evidence | next` is the working handoff format.

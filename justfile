@@ -60,6 +60,28 @@ docs-check:
 check:
     npm run check
 
+# Runs the Node suite, the three Python release tests, the docs check and
+# `git diff --check`. Some Node tests still spawn ssh from PATH, so a stub ssh
+# that makes no connection comes first on PATH. Node 24 must be first on PATH.
+# Quote the last lines of its output in the pull request body.
+# Offline Linux gate while GitHub Actions is off: no Mac, no network, no desktop.
+ci node="node":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PATH="{{justfile_directory()}}/test/support/stub-bin:$PATH"
+    echo "just ci: stub ssh from test/support/stub-bin is first on PATH; no test reaches the real ssh"
+    # A short private path keeps fixture Unix sockets within Linux limits.
+    runtime="$(mktemp -d /tmp/fruitctl-ci.XXXXXX)"
+    trap 'rm -rf -- "$runtime"' EXIT
+    export TMPDIR="$runtime"
+    {{quote(node)}} --test --test-concurrency=1 test/*.test.js
+    python3 scripts/release/test_native_input.py
+    python3 scripts/release/test_release.py
+    python3 -I -B scripts/release/test_native_release.py
+    {{quote(node)}} scripts/build-docs.mjs --check
+    git diff --check
+    echo "just ci: all offline suites passed (local, non-qualifying)"
+
 build-native *args:
     ./scripts/build-native.sh {{args}}
 
