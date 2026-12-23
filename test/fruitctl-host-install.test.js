@@ -334,6 +334,57 @@ test('foreign app, aliases, live selected app, file drift, cache drift and lock 
   await assert.rejects(uninstall({ appPath: f.appPath }, f.dependencies), /drift/);
 });
 
+// Production has no isRunning injection, so the running check parses
+// `lsof -F pu` itself. lsof always appends file descriptor (f) field lines
+// after each process set; these are output shapes lsof prints.
+function lsofDependencies(f, answer) {
+  const { isRunning, ...rest } = f.dependencies; void isRunning;
+  const seen = [];
+  return { seen, dependencies: { ...rest, run: async (binary, args, limits) => {
+    if (binary !== '/usr/sbin/lsof') return f.dependencies.run(binary, args, limits);
+    seen.push(args); return answer();
+  } } };
+}
+const lsofExit = (code, stdout = '', stderr = '') => () => { throw Object.assign(new Error('lsof exited'), { code, stdout, stderr }); };
+
+test('the lsof running check reports a live Host as in use and refuses output it cannot parse', async t => {
+  const f = await fixture(t), r = await release(f);
+  await install(options(f, r), f.dependencies);
+  const before = await fs.readFile(executable(f));
+  const inUse = /Selected FruitctlHost executable is in use; quit it locally/;
+  const unrecognized = /Unrecognized selected Host process observation/;
+  const cases = [
+    ['one process with its f field', 'p34968\nu501\nftxt\n', inUse],
+    ['one process with several f fields', 'p34968\nu501\nftxt\nf3\nf12u\n', inUse],
+    ['two processes with f fields', 'p34968\nu501\nftxt\np41022\nu0\nftxt\nf4\n', inUse],
+    ['a process without f fields', 'p34968\nu501\n', inUse],
+    ['garbage', 'garbage\n', unrecognized],
+    ['an f field before any process', 'ftxt\np34968\nu501\n', unrecognized],
+    ['a process without its user', 'p34968\nftxt\n', unrecognized],
+    ['an unrequested name field', 'p34968\nu501\nftxt\nn/Applications/FruitctlHost.app\n', unrecognized],
+    ['an empty f field', 'p34968\nu501\nf\n', unrecognized],
+    ['a missing final newline', 'p34968\nu501\nftxt', unrecognized],
+  ];
+  for (const [label, stdout, expected] of cases) {
+    const { seen, dependencies } = lsofDependencies(f, () => ({ stdout, stderr: '' }));
+    await assert.rejects(uninstall({ appPath: f.appPath }, dependencies), expected, label);
+    assert.deepEqual(seen[0], ['-n', '-P', '-F', 'pu', '--', executable(f)], label);
+    assert.deepEqual(await fs.readFile(executable(f)), before, label);
+  }
+  const warned = lsofDependencies(f, () => ({ stdout: 'p34968\nu501\nftxt\n', stderr: 'lsof: WARNING: can\'t stat() fuse file system\n' }));
+  await assert.rejects(uninstall({ appPath: f.appPath }, warned.dependencies), unrecognized);
+  const failed = lsofDependencies(f, lsofExit(2));
+  await assert.rejects(uninstall({ appPath: f.appPath }, failed.dependencies), /Could not determine whether the selected Host executable is in use/);
+  const noisyMiss = lsofDependencies(f, lsofExit(1, '', 'lsof: status error\n'));
+  await assert.rejects(uninstall({ appPath: f.appPath }, noisyMiss.dependencies), /Could not determine/);
+  assert.deepEqual(await fs.readFile(executable(f)), before);
+  assert.equal((await doctor({ appPath: f.appPath }, f.dependencies)).status, 'installed');
+  const idle = lsofDependencies(f, lsofExit(1));
+  assert.equal((await uninstall({ appPath: f.appPath }, idle.dependencies)).status, 'removed');
+  assert.ok(idle.seen.length >= 1);
+  assert.equal((await doctor({ appPath: f.appPath }, f.dependencies)).status, 'not-installed');
+});
+
 test('failed update recovers prior bytes and receipt; mutated prior/new copies are retained without adoption', async t => {
   const f = await fixture(t), a = await release(f), b = await release(f, 'v0.1.0-private.2'); await install(options(f, a), f.dependencies);
   const failed = { ...f.dependencies, beforeCommit: async () => { throw new Error('Synthetic commit failure'); } };
