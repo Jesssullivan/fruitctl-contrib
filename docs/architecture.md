@@ -615,7 +615,9 @@ strings. This table is the register: a new code is added here in the same
 change that raises it. `test/fruitctl-error-codes.test.js` fails on a missing
 code raised in `lib/`, `tools/`, `bin/` or `index.js`, and on a missing numeric
 code in `ClaudeKVM-Daemon/` or `FruitctlHost/`. It also fails on a row no
-source raises, unless the test lists it as reserved with a reason. Installer
+source raises, unless the test lists it as reserved with a reason. The scan
+skips comments and reads Swift string codes only from enums declared
+`String, Error`. Installer
 and doctor findings in `lib/install/` are not error codes and are not scanned.
 `-32001` to `-32009`, `-32015` to `-32019` and `-32021` upward are unassigned.
 
@@ -678,6 +680,7 @@ and doctor findings in `lib/install/` are not error codes and are not scanned.
 | `bridge_unreachable`, `bridge_auth_refused`, `bridge_host_key`, `bridge_command_missing`, `bridge_attach_failed`, `bridge_broker_unavailable` | relay | The SSH bridge (D20) did not deliver the request |
 | `bridge_protocol`, `bridge_lost`, `bridge_unconfirmed` | relay | The bridge failed with work in flight; nothing is replayed |
 | `relay_config`, `relay_listener_failed` | relay | The relay could not start |
+| `relay_unavailable`, `relay_unresponsive`, `not_a_relay` | `fruitctl relay --health` | `lastError.code` with `state: absent`: no relay listens on the socket, the socket gave no health answer, or the socket is not a Fruitctl relay. The query never touches the bridge |
 
 After `broker_unavailable`, a `bridge_*` code other than `bridge_protocol` and
 `bridge_unconfirmed`, or an untyped close after the session opened, the
