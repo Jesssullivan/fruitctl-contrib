@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
 import { TargetLane } from '../lib/broker/server.mjs';
 import { createHostHelperExecutor } from '../lib/broker/host-helper.mjs';
 import { nativeCapabilities } from '../lib/mcp/capabilities.js';
@@ -14,6 +15,13 @@ const mapping = { qualificationReceipt: 'test-fixture:explicit-geometry-proof', 
   nativeWidth: 512, nativeHeight: 256, scaledWidth: 512, scaledHeight: 256,
   displayBounds: { x: 0, y: 0, width: 256, height: 128 } };
 const profile = () => ({ hostHelper: { ...hostBinding(), mapping } });
+
+// The Host binding turns on the desktop-state sentinel, whose default probe
+// runs ssh. A recorded PZM capture with a clear desktop stands in for it.
+const CLEAR_DESKTOP = await fs.readFile(
+  new URL('./fixtures/desktop-state/pzm-26.7.1-crd-session.txt', import.meta.url), 'utf8');
+const desktopProbeCalls = [];
+const desktopProbe = async destination => { desktopProbeCalls.push(destination); return CLEAR_DESKTOP; };
 
 /** A VNC client whose child exits on close. `hang(action)` leaves that
  * input unanswered. `exits: false` models a client without exit reporting.
@@ -54,7 +62,7 @@ function laneFor(hosts, clients) {
       spawnImpl: hosts.spawnImpl });
     onExecutor?.(executor);
     return executor;
-  }, { retirementMs: 2000 });
+  }, { retirementMs: 2000, desktopProbe });
 }
 
 test('a Host receipt deadline on an AX call with no VNC input in flight does not latch the lane', async () => {
@@ -210,6 +218,16 @@ test('a pointer move inside a hold scope is unsettled even before mouse_down', a
       { action: 'mouse_down', x: 10, y: 10 }, { action: 'mouse_up', x: 10, y: 10 }], { timeoutMs: 1500 }));
     await assert.rejects(lane.release('first'), error => error.code === 'release_unconfirmed');
     await assert.rejects(lane.reconcile(), error => error.code === 'reconcile_unsupported');
+  } finally { await lane.close().catch(() => {}); }
+});
+
+test('every lane here reads the fake desktop-state probe, so no test starts ssh', async () => {
+  const lane = laneFor(hostSequence(), [vncClient()]);
+  try {
+    assert.equal(lane.desktop.probe, desktopProbe);
+    // The tests above ran input, so the sentinel asked the fake.
+    assert.ok(desktopProbeCalls.length >= 1);
+    assert.ok(desktopProbeCalls.every(destination => destination === hostBinding().sshHost));
   } finally { await lane.close().catch(() => {}); }
 });
 
