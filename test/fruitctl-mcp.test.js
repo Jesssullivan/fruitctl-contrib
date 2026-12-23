@@ -634,3 +634,53 @@ test('a thrown registered code reaches structuredContent on every tool', async (
     }
   }
 });
+
+test('a single-step computer error keeps its message-only text', async () => {
+  const replies = [
+    [{ action: 'screenshot' }, { code: -32010, message: 'no fresh frame', data: { reason: 'server_silent' } }],
+    [{ action: 'left_click', coordinate: [10, 10] }, { code: 'human_consent_required', message: 'dialog on screen',
+      data: { reason: 'human_consent_required', owner: 'UserNotificationCenter', kind: 'system_alert' } }],
+  ];
+  for (const [input, error] of replies) {
+    const session = new McpSession({ async execute(actions) { return actions.map(() => ({ error })); } });
+    const result = await session.computer(input);
+    assert.equal(result.isError, true, input.action);
+    assert.deepEqual(result.content, [{ type: 'text', text: `Error: ${error.message}` }], input.action);
+    assert.equal(result.structuredContent.code, error.code, input.action);
+  }
+  // An interrupted Host input keeps its readback image, still with no hint block.
+  const interrupted = { code: 'input_interrupted', message: 'interrupted',
+    data: { reason: 'operator_input', posted_events: 1, readback: { image: 'cG5n', mimeType: 'image/png' } } };
+  const session = new McpSession({ async execute() { return [{ error: interrupted }]; } });
+  const result = await session.computer({ action: 'left_click', coordinate: [10, 10] });
+  assert.deepEqual(result.content, [{ type: 'text', text: 'Error: interrupted' },
+    { type: 'image', data: 'cG5n', mimeType: 'image/png' }]);
+});
+
+test('a refused queue step names that step, not the whole queue, as unsent', async () => {
+  const notReady = { code: -32013, message: 'Input not ready',
+    data: { reason: 'input_not_ready', remaining_ms: 1700 } };
+  const session = new McpSession({ async execute() { return [success(), { error: notReady }]; } });
+  const result = await session.queue({ actions: [{ action: 'key_type', text: 'abc' },
+    { action: 'key_tap', key: 'return' }] });
+  assert.equal(result.isError, true);
+  const hint = result.content.at(-1).text;
+  assert.equal(hint.split('\n')[0], 'code: -32013; reason=input_not_ready; remaining_ms=1700');
+  assert.match(hint, /\nnext: This step sent no input\./);
+  assert.match(hint, /retry from the failed step/);
+  // Codes a Host or daemon raises per action never claim the whole call sent nothing.
+  const { ERROR_HINTS } = await import('../lib/mcp/hints.js');
+  for (const code of ['-32013', 'input_screen_edge']) {
+    assert.doesNotMatch(ERROR_HINTS[code], /^(No input was sent|Nothing was sent)/, code);
+    assert.match(ERROR_HINTS[code], /^This step sent no input\./, code);
+  }
+});
+
+test('a reserved expectation refusal carries the unsupported_expectation hint', async () => {
+  const session = new McpSession({ async execute() { throw new Error('not reached'); } });
+  const result = await session.queue({ actions: [
+    { action: 'mouse_click', x: 1, y: 1, expect: { ax_exists: 'Save' } }] });
+  assert.equal(result.content.length, 2);
+  assert.equal(result.content[1].text.split('\n')[0], 'code: unsupported_expectation');
+  assert.match(result.content[1].text, /\nnext: Remove expect from this step/);
+});

@@ -690,7 +690,8 @@ A failed MCP result keeps its first text line, `Error: message` or the queue's
 `lib/mcp/hints.js`. That data holds numbers and single-word tokens only, never
 screen text, window titles, app identifiers, paths or secret refs. A thrown
 error keeps any registered code. `-32000`, `operation_failed` and an error
-with no code stay message-only. The `computer` alias text is unchanged.
+with no code stay message-only. The `computer` alias text is unchanged: it adds
+no hint block, even for a native error reply.
 
 "Host route" is the broker's host-helper executor; "Host" is FruitctlHost
 itself. A string code raised by the broker before admission (lane, secret,
