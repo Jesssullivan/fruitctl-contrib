@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -37,7 +38,7 @@ test('the ci recipe runs the offline job', () => {
   assert.ok(body, 'justfile has no ci recipe');
   assert.match(body, /^set -euo pipefail$/m, 'ci recipe does not stop on the first failed suite');
   for (const command of [
-    'test/*.test.js',
+    'sh scripts/test-offline.sh "$node"',
     'scripts/release/test_native_input.py',
     'scripts/release/test_release.py',
     'scripts/release/test_native_release.py',
@@ -63,6 +64,31 @@ test('the ci recipe checks whitespace in the commits, not only the tree', () => 
   assert.match(body, /^git diff --check HEAD$/m,
     'ci recipe does not check uncommitted changes against HEAD');
   assert.doesNotMatch(body, /^git diff --check$/m, 'ci recipe still runs a bare git diff --check');
+});
+
+test('npm run test:offline and just ci share one wrapper that puts the stub ssh first', () => {
+  const wrapper = path.join(root, 'scripts/test-offline.sh');
+  const body = fs.readFileSync(wrapper, 'utf8');
+  assert.match(body, /^PATH="\$root\/test\/support\/stub-bin:\$PATH"$/m, 'wrapper does not put the stub ssh first on PATH');
+  assert.match(body, /^export PATH$/m, 'wrapper does not export PATH');
+  assert.match(body, /--test --test-concurrency=1 test\/\*\.test\.js$/m, 'wrapper does not run every test file');
+  const scripts = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts;
+  assert.equal(scripts['test:offline'], 'sh scripts/test-offline.sh');
+  // A fake node reports which ssh the suite would spawn by name.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fruitctl-wrapper-'));
+  try {
+    const fakeNode = path.join(dir, 'node');
+    fs.writeFileSync(fakeNode, '#!/bin/sh\ncommand -v ssh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+    const result = spawnSync('/bin/sh', [wrapper, fakeNode], { encoding: 'utf8', timeout: 5000,
+      cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+    assert.equal(result.status, 0, result.stderr);
+    const lines = result.stdout.split('\n');
+    assert.match(lines[0], /stub ssh/);
+    assert.equal(lines[1], fs.realpathSync(stub));
+    assert.deepEqual(lines.slice(2, 4), ['--test', '--test-concurrency=1']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the stub ssh refuses without a network call', () => {
