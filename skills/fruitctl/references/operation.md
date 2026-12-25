@@ -312,8 +312,11 @@ Gatekeeper or Software Update prompt is on screen. Never click, type into or
 dismiss it, and never use a stored secret for it; ask the human to answer it,
 then take a screenshot and continue. `target_locked` means the lock
 screen or the login window; ask the human to unlock, never type a password. A
-`secure_input_holder` means typed keys may be dropped; an `other_input_owner`
-means another remote desktop may also be moving the pointer. Report both. An
+`secure_input_holder` means FruitctlHost refuses typing, pointer input,
+`activate_app` and value sets, and a VNC target may drop typed keys.
+`secure_input_case` says which case it is. An `other_input_owner`
+means another remote desktop may also be moving the pointer. With `evidence` of
+`process` only, that host is running and no session was seen. Report both. An
 `unknown` field is not a pass. A `health` result's optional `wake` field reports the broker's
 configured display wake hold; a `failed` state is diagnostic, not permission
 to continue without a fresh screenshot.

@@ -575,7 +575,7 @@ test('error text carries the code, allowlisted data and a next step', async () =
 });
 
 test('every registered code has one next step and untyped codes have none', async () => {
-  const { errorHint, ERROR_HINTS } = await import('../lib/mcp/hints.js');
+  const { errorHint, ERROR_HINTS, SECURE_INPUT_HINTS } = await import('../lib/mcp/hints.js');
   const codes = registeredCodes();
   assert.ok(codes.length > 50, 'the register parsed');
   const missing = codes.filter(code => !UNTYPED.has(code) && !errorHint(code));
@@ -589,6 +589,17 @@ test('every registered code has one next step and untyped codes have none', asyn
     assert.equal(text.split('\n').length, 2, `${code} hint is two lines`);
     assert.ok(text.length <= 240, `${code} hint is short`);
     assert.ok(!/[—–]/.test(text), `${code} hint has no dash`);
+  }
+  // #209: each Secure Input case has its own step; an unknown case keeps the general one.
+  for (const [kind, step] of Object.entries(SECURE_INPUT_HINTS)) {
+    const text = errorHint('secure_input_active', { secure_input_holder: 'loginwindow', secure_input_case: kind });
+    assert.equal(text, `code: secure_input_active; secure_input_holder=loginwindow; secure_input_case=${kind}\nnext: ${step}`);
+    assert.ok(text.length <= 300 && !/[—–]/.test(text), kind);
+    assert.equal(errorHint('input_target_mismatch', { secure_input_case: kind }), errorHint('input_target_mismatch'));
+  }
+  for (const kind of ['unknown', 'constructor', 'toString', undefined]) {
+    assert.match(errorHint('secure_input_active', { secure_input_case: kind }),
+      /\nnext: Secure Input is on, or a password field has focus\. Do not type\./, String(kind));
   }
 });
 
