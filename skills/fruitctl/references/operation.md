@@ -253,7 +253,9 @@ deltas are pixels, sent as one wheel tick per 100 pixels (1 to 20 ticks).
 one key and releases it before the call returns; a chord is refused. Click
 modifiers (`shift`, `ctrl`, `alt`, `cmd` and their right-hand forms) apply to
 single clicks only; a double click, triple click or scroll with modifiers is
-refused as `unsupported_action` rather than emulated.
+refused as `unsupported_action` rather than emulated. An OpenAI `click`,
+`double_click`, `move`, `drag` or `scroll` with held `keys`, for example
+`["SHIFT"]`, is refused the same way. A null or empty `keys` is accepted.
 
 Some actions need a backend method that this build may not advertise:
 

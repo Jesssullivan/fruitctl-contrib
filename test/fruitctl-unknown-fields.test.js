@@ -64,6 +64,61 @@ test('an unknown field or action in any step refuses the whole queue before its 
   assert.deepEqual(batches, [first]);
 });
 
+test('the computer alias refuses an unknown field in either shape and sends nothing', async (t) => {
+  const { batches, client, call } = await connect(t);
+  const click = { type: 'click', x: 1, y: 2, button: 'left' };
+  for (const [args, named, code] of [
+    // Anthropic shape. `key` is the modifier field of Anthropic's reference tool.
+    [{ action: 'left_click', coordinate: [1, 2], clicks: 2 }, /Unknown field "clicks"/],
+    [{ action: 'left_click', coordinate: [1, 2], key: 'shift' }, /Unknown field "key"/],
+    [{ action: click, clicks: 2 }, /Unknown field "clicks"/],
+    // OpenAI shape. A field of another action is unknown to this one.
+    [{ action: { ...click, clicks: 2 } }, /Unknown field "clicks" at action/, 'invalid_arguments'],
+    [{ action: { ...click, clicks: 2, keys: null } }, /Unknown field "clicks" at action/, 'invalid_arguments'],
+    [{ action: { type: 'double_click', x: 1, y: 2, text: 'a' } }, /Unknown field "text" at action/, 'invalid_arguments'],
+    [{ action: { type: 'type', text: 'a', enter: true } }, /Unknown field "enter" at action/, 'invalid_arguments'],
+    [{ action: { type: 'wait', keys: ['SHIFT'] } }, /Unknown field "keys" at action/, 'invalid_arguments'],
+    [{ action: { type: 'drag', path: [{ x: 1, y: 2 }, { x: 3, y: 4, hold: 1 }] } },
+      /Unknown field "hold" at action\.path\[1\]/, 'invalid_arguments'],
+    // OpenAI publishes `keys` here, but the alias cannot hold them.
+    ...[click, { type: 'double_click', x: 1, y: 2 }, { type: 'move', x: 1, y: 2 },
+      { type: 'drag', path: [{ x: 1, y: 2 }, { x: 3, y: 4 }] }, { type: 'scroll', x: 1, y: 2, scroll_x: 0, scroll_y: 100 },
+    ].map(action => [{ action: { ...action, keys: ['SHIFT'] } }, new RegExp(`${action.type} with keys`), 'unsupported_action']),
+  ]) {
+    const result = await call('computer', args);
+    assert.equal(result.isError, true, JSON.stringify(args));
+    assert.match(result.content[0].text, named);
+    assert.match(result.content[0].text, /Nothing was sent\./);
+    assert.equal(result.structuredContent?.code, code, JSON.stringify(args));
+  }
+  assert.deepEqual(batches, []);
+  const { tools } = await client.listTools();
+  assert.equal(tools.find(tool => tool.name === 'computer').inputSchema.additionalProperties, false);
+});
+
+test('every OpenAI field is still accepted, and a null or empty keys asks for nothing', async (t) => {
+  const { batches, call } = await connect(t);
+  const at = { x: 1, y: 2 };
+  for (const [action, sent] of [
+    [{ type: 'click', ...at, button: 'right' }, { action: 'mouse_click', ...at, button: 'right' }],
+    [{ type: 'double_click', ...at }, { action: 'mouse_double_click', ...at }],
+    [{ type: 'move', ...at }, { action: 'mouse_move', ...at }],
+    [{ type: 'drag', path: [at, { x: 3, y: 4 }] }, { action: 'mouse_drag', ...at, toX: 3, toY: 4 }],
+    [{ type: 'scroll', ...at, scroll_x: 0, scroll_y: 100 }, { action: 'scroll', ...at, direction: 'down', amount: 1 }],
+    [{ type: 'type', text: 'a' }, { action: 'key_type', text: 'a' }],
+    [{ type: 'screenshot' }, { action: 'screenshot' }],
+    [{ type: 'wait' }, { action: 'wait' }],
+  ]) {
+    for (const keys of [{}, { keys: null }, { keys: [] }]) {
+      const result = await call('computer', { action: { ...action, ...keys } });
+      assert.equal(result.isError, undefined, `${JSON.stringify({ ...action, ...keys })}: ${result.content[0].text}`);
+      assert.deepEqual(batches.pop(), [sent]);
+    }
+  }
+  assert.equal((await call('computer', { action: { type: 'keypress', keys: ['CTRL', 'A'] } })).isError, undefined);
+  assert.deepEqual(batches, [[{ action: 'key_combo', keys: ['ctrl', 'a'] }]]);
+});
+
 // One call per documented action shape. Together they use every published
 // field, so a field that the schema gains or loses fails the test below.
 const pointer = { x: 1, y: 2, app: 'com.example.App', window: 'Title' };

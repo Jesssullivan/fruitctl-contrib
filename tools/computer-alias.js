@@ -13,6 +13,7 @@
 // here as soon as a backend advertises them, with no alias change.
 
 import { z } from 'zod';
+import { unknownField } from './index.js';
 
 export const COMPUTER_TOOL_NAME = 'computer';
 
@@ -240,8 +241,39 @@ function anthropicSteps(input) {
 
 // ── OpenAI computer_call ─────────────────────────────────────────────────────
 
+// The fields each action takes beside `type`. The schema passes the action
+// object through, so a field that is not here is refused here (TIN-5385).
+const OPENAI_FIELDS = new Map(Object.entries({
+  screenshot: [], click: ['button', 'x', 'y'], double_click: ['x', 'y'], move: ['x', 'y'], drag: ['path'],
+  keypress: ['keys'], type: ['text'], scroll: ['x', 'y', 'scroll_x', 'scroll_y'], wait: [],
+}));
+// OpenAI also publishes `keys` on these actions: keys held during the action.
+const OPENAI_HELD_KEYS = new Set(['click', 'double_click', 'move', 'drag', 'scroll']);
+
+function onlyFields(input, fields, action, at) {
+  const unknown = Object.keys(input).filter(name => !fields.includes(name));
+  if (unknown.length) throw invalid(action, `${unknownField(unknown)} at ${at}`);
+}
+
+function checkOpenaiFields(input) {
+  const action = input.type;
+  const fields = OPENAI_FIELDS.get(action);
+  if (!fields) return; // openaiSteps names the unknown action.
+  // A null or empty `keys` asks for nothing, so it passes.
+  const noKeys = input.keys === null || (Array.isArray(input.keys) && !input.keys.length);
+  const held = OPENAI_HELD_KEYS.has(action);
+  onlyFields(input, ['type', ...fields, ...(noKeys || held ? ['keys'] : [])], action, 'action');
+  if (held && input.keys !== undefined && !noKeys) {
+    const error = unsupported(`${action} with keys`,
+      'Nothing was sent. For a click with modifiers use left_click, right_click or middle_click with text');
+    error.action = action;
+    throw error;
+  }
+}
+
 function openaiSteps(input) {
   const action = input.type;
+  checkOpenaiFields(input);
   switch (action) {
     case 'screenshot': return [{ action: 'screenshot' }];
     case 'click': {
@@ -256,7 +288,11 @@ function openaiSteps(input) {
       if (!Array.isArray(path) || path.length < 2 || path.length > MAX_ALIAS_STEPS - 2) {
         throw invalid(action, `path must hold 2 to ${MAX_ALIAS_STEPS - 2} points`);
       }
-      const points = path.map(entry => xy(entry ?? {}, action));
+      const points = path.map((entry, i) => {
+        const at = xy(entry ?? {}, action);
+        onlyFields(entry, ['x', 'y'], action, `action.path[${i}]`);
+        return at;
+      });
       if (points.length === 2) {
         return [{ action: 'mouse_drag', ...points[0], toX: points[1].x, toY: points[1].y }];
       }
@@ -374,8 +410,8 @@ export function admitComputerPlan(plan, capabilities) {
   return plan;
 }
 
-/** Stable `computer` MCP tool definition. Arguments are checked by translation
- * so every refusal is typed; the schema only describes the accepted shapes. */
+/** Stable `computer` MCP tool definition. The MCP server refuses an unknown
+ * field beside `action`. Translation checks the rest, so its refusals are typed. */
 export function computerTool() {
   return {
     name: COMPUTER_TOOL_NAME,

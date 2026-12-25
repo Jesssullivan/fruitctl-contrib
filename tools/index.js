@@ -17,12 +17,13 @@ import { z } from 'zod';
 
 // By default zod drops a field the schema does not have. A mouse_click sent
 // with `clicks: 2` posted one click, the field never opened and the text after
-// it ran as key commands (TIN-5385). These two refuse an unknown field or
+// it ran as key commands (TIN-5385). These refuse an unknown field or
 // action by name. The MCP server applies them before a call reaches a session,
 // and the SDK appends the path, for example `at actions[2]`.
 const quoted = names => names.map(name => JSON.stringify(name)).join(', ');
+export const unknownField = names => `Nothing was sent. Unknown field ${quoted(names)}`;
 export const strictInput = shape => z.strictObject(shape, { error: issue => issue.code === 'unrecognized_keys'
-  ? `Nothing was sent. Unknown field ${quoted(issue.keys)}` : undefined });
+  ? unknownField(issue.keys) : undefined });
 const actionName = names => z.enum(names, { error: issue => typeof issue.input === 'string'
   ? `Nothing was sent. Unknown action ${quoted([issue.input])}, expected one of ${names.join(', ')}` : undefined });
 
