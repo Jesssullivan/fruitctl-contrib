@@ -212,14 +212,55 @@ Health and screenshot results carry `desktop_state`:
 | `display_asleep` | `true` when the main display is asleep | Yes, `display_asleep` |
 | `consent_dialog` | `{ owner, kind }` for an on-screen window of a dialog owner, else `null` | Yes, `human_consent_required` |
 | `screen_saver` | `true` while ScreenSaverEngine has a window on screen | No; the first input dismisses it |
-| `secure_input_holder` | Process holding Secure Input, else `null` | No; typed keys may be dropped |
+| `secure_input_holder` | Process macOS names as holding Secure Input, else `null` | Not by the broker. Typed keys may be dropped. On a Host route FruitctlHost refuses typing, pointer input, `activate_app` and value sets with `secure_input_active` |
+| `secure_input_case` | Which case that is ([below](#secure-input-cases)), else `null` | No. It only words the report |
 | `other_input_owner` | `{ owner, evidence }` for another remote desktop host ([below](#one-input-owner-per-mac)), else `null` | No |
 
-Any field can be `unknown`; an unknown field never refuses. When several
+Any field can be `unknown`; an unknown field never refuses. When some window
+could not be read, `consent_dialog` and `screen_saver` are `unknown` unless
+another window shows a dialog or a screen saver. The `health` text says `clear`
+only when the lock, the display and every window were read. Otherwise it says
+`unknown` and what was not read. When several
 apply, the refusal is the lock first, then display sleep, then the dialog.
 A `wake` hold starts with the lease, so the first input right after it can
 still see the display asleep; take a screenshot and retry once the cache
 (about 2 s) has expired.
+
+### Secure Input cases
+
+Any name here can be wrong, so treat it as a lead and never as proof. macOS can
+name `loginwindow` while another app holds Secure Input. KeePassXC is one known
+app ([#11906](https://github.com/keepassxreboot/keepassxc/issues/11906),
+[#12505](https://github.com/keepassxreboot/keepassxc/issues/12505)).
+
+| `secure_input_case` | Meaning | What a person can do |
+| --- | --- | --- |
+| `app` | An app other than `loginwindow` is named | Close its password field or quit it. If the hold stays, quit password managers such as KeePassXC |
+| `login_window_unlocked` | `loginwindow` is named and the desktop is shown to be unlocked | Quit password managers such as KeePassXC. On macOS 26.7.4 locking and unlocking the screen did not clear it |
+| `login_window` | `loginwindow` is named, and the screen is locked, a prompt is up or some fact could not be read | Unlock the screen or answer its prompt |
+| `unknown` | Secure Input or its holder could not be read | Look at the Mac |
+
+`login_window_unlocked` needs every one of these facts. A fact that is false or
+unreadable gives `login_window`.
+
+- The holder's executable is the system's own `loginwindow`.
+- A user owns the console and has finished logging in.
+- `IOConsoleLocked` is `No` and the session does not report a locked screen.
+- The on-screen windows were read, and none belongs to `loginwindow`, a dialog
+  owner, `coreautha` or a screen saver.
+
+The case changes no decision. The broker neither admits nor refuses input
+because of it. While Secure Input is on, FruitctlHost refuses typing, pointer
+input, `activate_app` and value sets with `secure_input_active`, whatever the
+case. The accessibility presses behind `click_element`, `focus_element` and
+`show_menu_element` still work.
+The broker adds `data.secure_input_holder` and `data.secure_input_case` to that
+refusal, so the agent can tell the person what to do. It reads them after the
+refusal and waits up to 1.5 s, inside the call's own deadline. Without an answer
+in that time the refusal carries neither. That read is a probe of its own and is
+not cached, so it never changes what the next input is checked against.
+
+### Dialog owners
 
 Dialog owners and their `kind`:
 

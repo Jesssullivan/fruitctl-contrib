@@ -150,7 +150,16 @@ On a Host-only target with `hostInput`, `mouse_click`, `mouse_double_click`,
 screenshot's. Call `activate_app` first when the target is not frontmost.
 Only a `vnc_command` result shows a readback frame, so look when a queue ends.
 `input_target_mismatch` means another app or window is in front.
-`secure_input_active` means a password field is focused; never work around it.
+
+`secure_input_active` means a password field is focused or a process holds
+Secure Input. Never work around it. The error's `secure_input_case` says which
+case it is, and its `next:` line says what to ask the human. `health` names the
+process in `secure_input_holder`. That name can be wrong. For `app`, ask the
+human to close that app's password field or quit it. For
+`login_window_unlocked`, or when the hold stays, another app may be the real
+holder: ask the human to quit password managers such as KeePassXC. Then take
+`health` again.
+
 `operator_input_detected` means the operator is using the machine; wait and
 take a new screenshot. `input_interrupted` reports how many events were posted
 before the stop; do not repeat the action blindly.

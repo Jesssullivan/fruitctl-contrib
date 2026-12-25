@@ -684,7 +684,7 @@ and doctor findings in `lib/install/` are not error codes and are not scanned.
 | `input_target_not_allowed` | broker | The action's `app` is not one of the target's `hostInput.applications` |
 | `input_disabled` | broker, Host | The FruitctlHost menu's agent input opt-in is off |
 | `input_permission_required` | broker, Host | FruitctlHost may not post events; it lacks the Accessibility grant |
-| `secure_input_active` | Host | Secure event input is on, or the focused element is a password field |
+| `secure_input_active` | Host | Secure event input is on, or the focused element is a password field. The broker adds `data.secure_input_holder` and `data.secure_input_case` when its sentinel can read them |
 | `input_target_mismatch` | Host | The frontmost application, process or window is not the requested target |
 | `input_window_mismatch` | Host | The window under the pointer belongs to another process |
 | `operator_input_detected` | Host | Operator input arrived within the yield window |
