@@ -8,8 +8,8 @@ TOON inventories can supplement that contract. They do not replace a harness's
 native skill or MCP configuration format.
 
 For desktop work, follow the installed skill's
-[operation reference](../skills/fruitctl/references/operation.md): health, a fresh
-image, bounded authorized input, verification and session release. The hosted
+[operation reference](../skills/fruitctl/references/operation.md): one session for the
+whole job, authorized input sent as queues and a fresh image after each. The hosted
 reference describes the current workflow; use your installed release's skill
 and discovered tool schemas when their versions differ.
 
@@ -249,14 +249,14 @@ task_failed; your frontend may prefix them). Do not launch, quit or install
 apps, and do not change settings.
 1. vnc_command health. If it reports a typed failure, call task_failed with it.
 2. vnc_command screenshot. Describe what is on screen.
-3. If a System Settings window shows its sidebar search field, click it with
-   mouse_click. Otherwise send key_combo with keys ["cmd","space"] to open
-   Spotlight, take a screenshot, and click inside the Spotlight field.
-4. key_type the text <marker>.
+3. If a System Settings window shows its sidebar search field, use that field.
+   Otherwise send key_combo with keys ["cmd","space"] to open Spotlight, take a
+   screenshot and use the Spotlight field.
+4. Send one action_queue: mouse_click in that field, then key_type <marker>.
 5. Take a screenshot and say whether <marker> is visible in that field.
-6. Clear it: key_combo with keys ["cmd","a"], then key_tap backspace. If
-   Spotlight is open, key_tap escape. Take a screenshot showing the field
-   empty or closed.
+6. Clear it with one action_queue: key_combo with keys ["cmd","a"], then key_tap
+   backspace, then key_tap escape if Spotlight is open. Take a screenshot
+   showing the field empty or closed.
 7. Call task_complete with a one-line summary that names <marker>, or
    task_failed with the reason if any step failed. Do not retry past one
    stale_screen or input_not_ready retry per step.
