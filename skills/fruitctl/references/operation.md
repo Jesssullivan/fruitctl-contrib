@@ -1,11 +1,13 @@
-# Observe, act, verify
+# Sessions and queues
+
+Fruitctl is for long runs. Hold one session for the whole job and send input as
+a stream of queues. There is no other streaming mode. Taking a session for one
+input and releasing it is misuse. A single observed step is for an unknown screen
+or dialog. Each accepted call, `health` included, renews your 60-second lease on
+the target. After a lease ends, take a screenshot before any input.
 
 Use the discovered `vnc_command` schema. Its coordinates are in the displayed
-**scaled image space**, not native monitor pixels. Start with:
-
-```json
-{"action":"health"}
-```
+**scaled image space**, not native monitor pixels. Start with `{"action":"health"}`.
 
 When health includes `capabilities` with `known: true`, use its `actions` list
 to avoid unavailable routes. `known: false` or missing metadata means support is
@@ -21,15 +23,11 @@ Every result also carries `route` (`host` or `raw`) and `indicator`
   not proof that the indicator is excluded from captures.
 - `unknown` makes no claim either way.
 
-```json
-{"action":"screenshot"}
-```
-
-Confirm the configured target and inspect the returned pixels before input.
-An example click, once its location has been observed, is:
+Then send `{"action":"screenshot"}`. Confirm the configured target and inspect the
+returned pixels before input. An example `action_queue` on an observed field is:
 
 ```json
-{"action":"mouse_click","x":640,"y":400,"button":"left"}
+{"actions":[{"action":"mouse_click","x":640,"y":400},{"action":"key_type","text":"hello"},{"action":"key_tap","key":"tab"}]}
 ```
 
 Other input actions include `mouse_double_click`, `triple_click`,
@@ -81,7 +79,7 @@ Before the first input on each VNC connection, Fruitctl writes one key-up for
 every modifier so a modifier left down by an earlier client cannot combine
 with this session's input. It never presses a key for this.
 
-After input, request a fresh screenshot and verify the intended visible state.
+After a queue, verify with a fresh screenshot and with any file the job leaves.
 `cursor_crop` can inspect detail; `detect_elements` supplies OCR;
 `set_baseline`/`diff_check` can detect changes. These are aids, not substitutes
 for full-frame identity, completeness, freshness, and mapping checks.
@@ -178,8 +176,8 @@ snapshot is refused before anything runs.
 The raw route refuses `ax_snapshot`, `click_element` and `focus_element` with code
 `unsupported_on_route`. A Host without the Accessibility grant refuses them with
 `accessibility_permission_required`. Report either; do not change grants
-yourself. A failed element action ends the owned session like any other failed
-action, and the next call starts a new session with no refs.
+yourself. A typed refusal made before the element action keeps the lease. Any
+other failed element action ends it, and the next call starts one with no refs.
 
 If a capture fails or pixels/geometry are uncertain, stop input. After a
 resize/display change, re-establish the session's scaled mapping before acting;
@@ -188,12 +186,19 @@ returned image, report that adapter as unverified rather than claiming a
 successful desktop workflow.
 
 `action_queue` accepts up to 20 ordered actions and returns text, not images.
-Use it only for a short confident sequence on an observed stable state. It
-must fit within the 30-second operation budget, including waits and typing;
-use individual actions when the whole sequence cannot be bounded. It
-stops on the first error; earlier actions may already have executed. Its
-structured result reports `completed`, `failedIndex` and that first `error`. Inspect
-the outcome and do not automatically replay a failed or timed-out sequence.
+It is the normal way to send input. Start it on an observed stable state. Send
+`screenshot`, `ax_snapshot`, `activate_app` and element actions with `vnc_command`.
+A queue must fit within the 30-second operation budget, including waits, typing
+and, on a Host-only target, a frame after each input step. One that runs over is
+cut off. On a VNC target that can leave the target at `release_unconfirmed`,
+blocked for every client until the operator reconciles it. On a Host-only target
+it ends your lease. Keep each queue well under the limit and split a longer
+sequence into several queues.
+
+A queue stops on the first error. Earlier actions may already have executed. Its
+structured result reports `completed`, `failedIndex` and that first `error`. Read
+it before you send the next queue. One sent early can still run after this one
+stops. Do not automatically replay a failed or timed-out sequence.
 
 A step may carry `expect`, checked with fresh captures right after that step:
 
@@ -213,7 +218,7 @@ the step's own input has already run. `ax_exists` and `ocr_contains` are
 reserved: a batch that uses them is refused as `unsupported_expectation`
 before any step runs. Expectations count toward the batch's 30-second budget.
 Take a new screenshot after a batch. Do not construct a blind sequence through
-unobserved dialogs or permission prompts.
+unobserved dialogs or permission prompts. End the queue there and look.
 
 ## Computer-use alias
 
@@ -299,7 +304,8 @@ outcome or release another client's ownership.
 In qualified indicator mode, the purple indication stays visible throughout
 the owned session, including time spent thinking between commands. A healthy
 command return does not release ownership. Explicit release, task completion or
-failure, disconnect, or the broker's 60-second idle ownership expiry ends it.
+failure, disconnect, or the broker's 60-second idle ownership expiry ends it. On
+a Host-only target the indication also ends 10 seconds after your last request.
 If the human uses Stop, readiness is revoked and input must remain stopped;
 only the human can allow activity again. Never reacquire or reconnect to bypass
 that decision.

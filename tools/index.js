@@ -282,7 +282,8 @@ export function vncCommandTool() {
       '  health                                  → connection status + display info',
       '  shutdown                                → graceful daemon exit',
       '',
-      'Use screenshot → analyze → act → verify pattern.',
+      'Hold one session for the whole job, send input as action_queue batches and verify at the end of each.',
+      'Send a single input here only on an unknown screen or dialog, or if action_queue does not take it.',
       'Observations are always fresh captures; a capture failure is a typed stale_screen error.',
     ].join('\n'),
     inputSchema: {
@@ -426,8 +427,8 @@ export function actionQueueTool() {
     description: [
       'Execute multiple VNC actions in sequence. Returns text results only (no screenshots).',
       'The batch has one 30-second deadline and stops on first error.',
-      'Use for batching confident action sequences.',
-      'A step may carry expect {change_in?: {x,y,width,height}, stable_ms?, timeout_ms?}, checked with',
+      'The normal way to send input. Hold one session, send queue after queue and observe afresh after each.',
+      'On the raw route a step may carry expect {change_in?: {x,y,width,height}, stable_ms?, timeout_ms?}, checked with',
       'fresh captures after the step; an unmet expectation stops the batch with error code -32012.',
       '',
       'Mouse holds: mouse_down {x, y, button?} presses a button that stays held',

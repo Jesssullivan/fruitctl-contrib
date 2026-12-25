@@ -4,22 +4,23 @@ docs: https://fruitctl.clients.xoxd.ai/
 contract: instructions_only
 wire: MCP_JSON
 target: operator_configured_profile
+session: one_held_for_the_whole_job_never_one_per_input
 credentials: controller_provider
 secrets: type_secret_ref_allowlisted_per_target_value_never_in_request_result_or_journal
 tools[5]{name,purpose}:
-  vnc_command,observe_or_input
-  action_queue,bounded_confident_sequence
+  vnc_command,observe_or_single_step_on_unknown_screen_or_action_no_queue_takes
+  action_queue,normal_input_up_to_20_steps_in_30_seconds
   task_complete,report_observed_completion
   task_failed,report_incomplete_work
   computer,anthropic_or_openai_computer_use_shape_alias
-loop[5]: health,screenshot,inspect,authorized_input,fresh_screenshot_verify
+loop[5]: health,observe,authorized_action_queue,fresh_screenshot_verify_and_any_file,next_queue_or_task_complete
 uncertainty: pause_input_and_report
 replay_uncertain_input: forbidden
 geometry_change: pause_and_reestablish_mapping
 qualification: exact_release_frontend_platform_mode_receipt
 public_support: best_effort
 indicator: optional_qualified_modes_only
-indicator_lifetime: owned_session_including_thinking_gaps
+indicator_lifetime: owned_session_including_thinking_gaps_except_host_only_10_s_idle
 ownership_idle_expiry_ms: 60000
 human_stop: cease_input_and_wait_for_human_allow
 unadvertised_alias_action: typed_unsupported_action_refusal

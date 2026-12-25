@@ -1,6 +1,6 @@
 ---
 name: fruitctl
-description: Install, diagnose, or use Fruitctl MCP to observe and control an operator-configured VNC desktop from an agent. Use for Fruitctl desktop workflows, not generic browser automation or unrelated host administration.
+description: Install, diagnose, or use Fruitctl MCP to observe and control an operator-configured VNC desktop from an agent. Hold one session for the whole job and send input as queues. Use for Fruitctl desktop workflows, not generic browser automation or unrelated host administration.
 ---
 
 # Fruitctl
@@ -31,29 +31,36 @@ read-only checks of the target over SSH.
   Each Mac should have one input owner; ask the operator before acting.
 - Target profile warnings (Stage Manager, smart quotes, input source and
   similar) explain why windows may move or typed text may change. Expect that
-  behaviour and verify each result with a fresh screenshot.
+  behaviour and look for it in the screenshot at the end of each queue.
 
-## Quick loop
+## Sessions and queues
 
-Most tasks need four calls. Spend more only when a result is uncertain.
+Fruitctl is for long runs. Hold one session for the whole job and send input as
+queues, one after another. Taking a session for one input and releasing it is
+misuse. Use a single observed step only for an unknown screen or dialog.
 
 1. `vnc_command health`: route, display and `input_ready`. Stop on a failure.
 2. Look once. On the Host route prefer `ax_snapshot`, which returns text and
    element refs and costs less than a frame. Use `screenshot` for layout or
    pixels.
-3. Act in one `action_queue` batch. Use `click_element` and
-   `set_element_value` with refs before coordinates, and give each step an
-   `expect` so the batch stops at the first unmet step.
-4. Verify with one fresh observation, then end with `task_complete` or
-   `task_failed`. Ending releases the lease and the indicator for the next
-   agent.
+3. Send the steps you know as one `action_queue`: up to 20 steps in 30 seconds.
+   Keep it well under the limit. On a VNC target an overrun can leave the target
+   at `release_unconfirmed`, blocked for every client until the operator
+   reconciles it. On the raw route, `expect` stops a queue at the first unmet
+   step. Prefer element actions with refs to coordinates. A queue takes no
+   element action and no `activate_app`, so send those with `vnc_command` in the
+   same session.
+4. Read its result and take one fresh observation, then send the next queue. If
+   the job leaves a file, check it too. A call within 60 s keeps the lease.
+5. When the whole job is done, end with `task_complete` or `task_failed`. Ending
+   releases the lease and the indicator for the next agent.
 
 Leave the operator's screen alone while they use it. Read it, report, and ask
 before any input.
 
 ## Control
 
-Observe with `vnc_command` action `health`, then `screenshot`. Every result's
+Start with `vnc_command` action `health`, then `screenshot`. Every result's
 `route` and `indicator` say which route answered. The raw route always reports
 `indicator: absent`. A failed result adds an `error` object with `message` and,
 for typed failures, `code` and `data`; code `-32010` (`stale_screen`) means no
@@ -95,11 +102,10 @@ that call fails too, report the code and wait; do not retry in a loop.
 `Broker executor closed` keep the session failed: report it and ask the
 operator, who reconciles the target or reconnects the server.
 
-Inspect the current
-image and its scaled coordinates, perform authorized bounded input, and obtain
-a new screenshot to verify the result. OCR, a process health response, or an
-input acknowledgement alone does not prove that the requested desktop change
-occurred.
+Send authorized input in the current image's scaled coordinates. Take a new
+screenshot at the end of each queue to verify the result. OCR, a process health
+response or an input acknowledgement alone does not prove that the requested
+desktop change occurred.
 
 Observations are always fresh captures. Use `zoom` to read small detail at
 native resolution, `diff_check` with `regions`/`ignore` to see what changed, and
@@ -142,7 +148,7 @@ On a Host-only target with `hostInput`, `mouse_click`, `mouse_double_click`,
 `triple_click`, `mouse_move`, `hover`, `mouse_drag`, `scroll`, `key_tap`,
 `key_combo` and `key_type` run in FruitctlHost. Their coordinates are the
 screenshot's. Call `activate_app` first when the target is not frontmost.
-Each result carries a fresh readback frame; inspect it before the next step.
+Only a `vnc_command` result shows a readback frame, so look when a queue ends.
 `input_target_mismatch` means another app or window is in front.
 `secure_input_active` means a password field is focused; never work around it.
 `operator_input_detected` means the operator is using the machine; wait and
@@ -206,7 +212,7 @@ allowlisted for the target; ask the operator for the ref name, not the value.
 Do not use it for macOS privacy (TCC), administrator or keychain prompts.
 
 The purple human indicator is optional and available only on qualified modes.
-Do not claim it is running or excluded from captures without evidence. Finish
-the owned session with `task_complete` or `task_failed`; report any unconfirmed
-release. Provide a concise observed result and any incomplete part of the
-user's request.
+Do not claim it is running or excluded from captures without evidence. At the
+end of the job, finish the owned session with `task_complete` or `task_failed`.
+Report any unconfirmed release. Provide a concise observed result and any
+incomplete part of the user's request.
