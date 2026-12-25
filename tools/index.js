@@ -15,6 +15,17 @@
 
 import { z } from 'zod';
 
+// By default zod drops a field the schema does not have. A mouse_click sent
+// with `clicks: 2` posted one click, the field never opened and the text after
+// it ran as key commands (TIN-5385). These two refuse an unknown field or
+// action by name. The MCP server applies them before a call reaches a session,
+// and the SDK appends the path, for example `at actions[2]`.
+const quoted = names => names.map(name => JSON.stringify(name)).join(', ');
+export const strictInput = shape => z.strictObject(shape, { error: issue => issue.code === 'unrecognized_keys'
+  ? `Nothing was sent. Unknown field ${quoted(issue.keys)}` : undefined });
+const actionName = names => z.enum(names, { error: issue => typeof issue.input === 'string'
+  ? `Nothing was sent. Unknown action ${quoted([issue.input])}, expected one of ${names.join(', ')}` : undefined });
+
 // Display-specific bounds belong to the executor's current geometry. Keeping
 // this schema stable lets MCP clients retain it across resize and configure.
 const coordinate = () => z.number().int().min(0).max(0x7fffffff);
@@ -89,7 +100,7 @@ function assertKnownKeys(input) {
 }
 const extent = () => z.number().int().min(1).max(0x7fffffff);
 // A rectangle in the current scaled display space.
-const rect = () => z.object({ x: coordinate(), y: coordinate(), width: extent(), height: extent() });
+const rect = () => strictInput({ x: coordinate(), y: coordinate(), width: extent(), height: extent() });
 const MAX_REGIONS = 16;
 const regions = () => z.array(rect()).min(1).max(MAX_REGIONS)
   .describe('Compare only these scaled-space rectangles (default: the whole display)');
@@ -274,7 +285,7 @@ export function vncCommandTool() {
       'Observations are always fresh captures; a capture failure is a typed stale_screen error.',
     ].join('\n'),
     inputSchema: {
-      action: z.enum([
+      action: actionName([
         'screenshot', 'cursor_crop', 'diff_check', 'set_baseline', 'zoom', 'wait_for_stable',
         'mouse_click', 'mouse_double_click', 'mouse_move', 'hover', 'nudge',
         'mouse_drag', 'scroll',
@@ -367,8 +378,8 @@ export const RESERVED_EXPECTATIONS = Object.freeze(['ax_exists', 'ocr_contains']
  * Executes multiple VNC actions in sequence, returns text-only results.
  */
 export function actionQueueTool() {
-  const queueAction = z.object({
-    action: z.enum([
+  const queueAction = strictInput({
+    action: actionName([
       'mouse_click', 'mouse_double_click', 'mouse_move', 'hover', 'nudge',
       'mouse_drag', 'scroll',
       'key_tap', 'key_combo', 'key_type', 'paste', 'type_secret',
@@ -398,7 +409,7 @@ export function actionQueueTool() {
     ignore: ignore().optional(),
     stable_ms: stableMs().optional().describe('wait_for_stable: unchanged duration required'),
     timeout_ms: z.number().int().min(100).max(20000).optional().describe('wait_for_stable: timeout'),
-    expect: z.object({
+    expect: strictInput({
       change_in: rect().optional()
         .describe('Fail the step unless this scaled rectangle differs from its pre-step frame'),
       stable_ms: stableMs().optional().describe('Then wait until the screen is unchanged this long'),

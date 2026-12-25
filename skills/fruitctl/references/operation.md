@@ -35,7 +35,9 @@ An example click, once its location has been observed, is:
 Other input actions include `mouse_double_click`, `triple_click`,
 `mouse_move`, `hover`, `nudge`, `mouse_drag`, `scroll`, `key_tap`,
 `key_combo`, `hold_key`, `key_type`, `paste`, and `type_secret`. Use the
-schema's actual fields and bounds. `paste` uses clipboard behavior; choose
+schema's actual fields and bounds.
+An unknown field or action name is refused by name before any input, and before a queue's first step.
+`paste` uses clipboard behavior; choose
 `key_type` when modifying the clipboard is inappropriate. Do not send secrets
 through either action.
 
