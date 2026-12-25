@@ -44,9 +44,12 @@ misuse. Use a single observed step only for an unknown screen or dialog.
    element refs and costs less than a frame. Use `screenshot` for layout or
    pixels.
 3. Send the steps you know as one `action_queue`: up to 20 steps in 30 seconds.
-   On the raw route, `expect` stops it at the first unmet step. Prefer element
-   actions with refs to coordinates. A queue takes no element action and no
-   `activate_app`, so send those with `vnc_command` in the same session.
+   Keep it well under the limit. On a VNC target an overrun can leave the target
+   at `release_unconfirmed`, blocked for every client until the operator
+   reconciles it. On the raw route, `expect` stops a queue at the first unmet
+   step. Prefer element actions with refs to coordinates. A queue takes no
+   element action and no `activate_app`, so send those with `vnc_command` in the
+   same session.
 4. Read its result and take one fresh observation, then send the next queue. If
    the job leaves a file, check it too. A call within 60 s keeps the lease.
 5. When the whole job is done, end with `task_complete` or `task_failed`. Ending

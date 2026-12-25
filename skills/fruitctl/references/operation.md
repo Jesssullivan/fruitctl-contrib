@@ -188,8 +188,12 @@ It is the normal way to send input. Start it on an observed stable state. Send
 `screenshot`, `ax_snapshot`, `activate_app` and element actions with `vnc_command`.
 A queue must fit within the 30-second operation budget, including waits, typing
 and, on a Host-only target, a frame after each input step. One that runs over is
-cut off and ends your lease, so split a longer sequence into several queues. It
-stops on the first error; earlier actions may already have executed. Its
+cut off. On a VNC target that can leave the target at `release_unconfirmed`,
+blocked for every client until the operator reconciles it. On a Host-only target
+it ends your lease. Keep each queue well under the limit and split a longer
+sequence into several queues.
+
+A queue stops on the first error. Earlier actions may already have executed. Its
 structured result reports `completed`, `failedIndex` and that first `error`. Read
 it before you send the next queue. One sent early can still run after this one
 stops. Do not automatically replay a failed or timed-out sequence.

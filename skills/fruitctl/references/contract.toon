@@ -13,7 +13,7 @@ tools[5]{name,purpose}:
   task_complete,report_observed_completion
   task_failed,report_incomplete_work
   computer,anthropic_or_openai_computer_use_shape_alias
-loop[5]: health,observe,authorized_action_queue,fresh_observation_or_file_verify,next_queue_or_task_complete
+loop[5]: health,observe,authorized_action_queue,fresh_screenshot_verify_and_any_file,next_queue_or_task_complete
 uncertainty: pause_input_and_report
 replay_uncertain_input: forbidden
 geometry_change: pause_and_reestablish_mapping
