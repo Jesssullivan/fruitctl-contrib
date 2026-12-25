@@ -35,7 +35,9 @@ An example click, once its location has been observed, is:
 Other input actions include `mouse_double_click`, `triple_click`,
 `mouse_move`, `hover`, `nudge`, `mouse_drag`, `scroll`, `key_tap`,
 `key_combo`, `hold_key`, `key_type`, `paste`, and `type_secret`. Use the
-schema's actual fields and bounds. `paste` uses clipboard behavior; choose
+schema's actual fields and bounds.
+An unknown field or action name is refused by name before any input, and before a queue's first step.
+`paste` uses clipboard behavior; choose
 `key_type` when modifying the clipboard is inappropriate. Do not send secrets
 through either action.
 
@@ -251,7 +253,9 @@ deltas are pixels, sent as one wheel tick per 100 pixels (1 to 20 ticks).
 one key and releases it before the call returns; a chord is refused. Click
 modifiers (`shift`, `ctrl`, `alt`, `cmd` and their right-hand forms) apply to
 single clicks only; a double click, triple click or scroll with modifiers is
-refused as `unsupported_action` rather than emulated.
+refused as `unsupported_action` rather than emulated. An OpenAI `click`,
+`double_click`, `move`, `drag` or `scroll` with held `keys`, for example
+`["SHIFT"]`, is refused the same way. A null or empty `keys` is accepted.
 
 Some actions need a backend method that this build may not advertise:
 
