@@ -218,7 +218,9 @@ Health and screenshot results carry `desktop_state`:
 
 Any field can be `unknown`; an unknown field never refuses. When some window
 could not be read, `consent_dialog` and `screen_saver` are `unknown` unless
-another window shows a dialog or a screen saver. When several
+another window shows a dialog or a screen saver. The `health` text says `clear`
+only when the lock, the display and every window were read. Otherwise it says
+`unknown` and what was not read. When several
 apply, the refusal is the lock first, then display sleep, then the dialog.
 A `wake` hold starts with the lease, so the first input right after it can
 still see the display asleep; take a screenshot and retry once the cache
@@ -255,7 +257,8 @@ case. The accessibility presses behind `click_element`, `focus_element` and
 The broker adds `data.secure_input_holder` and `data.secure_input_case` to that
 refusal, so the agent can tell the person what to do. It reads them after the
 refusal and waits up to 1.5 s, inside the call's own deadline. Without an answer
-in that time the refusal carries neither.
+in that time the refusal carries neither. That read is a probe of its own and is
+not cached, so it never changes what the next input is checked against.
 
 ### Dialog owners
 

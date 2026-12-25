@@ -6,6 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -207,13 +208,13 @@ test('a window line that does not parse makes "no dialog" unknown and hides no o
 });
 
 /** The probe's window script, run with macOS stubbed: its own printed lines. */
-function windowLines(list) {
+function windowLines(list, pids = ['7001']) {
   const source = /osascript -l JavaScript -e '([^']+)' /.exec(DESKTOP_STATE_SCRIPT)[1];
   const bridge = { CGGetOnlineDisplayList: (_max, ids, count) => { ids[0] = 2; count[0] = 1; return 0; },
     CGDisplayIsAsleep: () => false, CGDisplayIsMain: () => true, CGWindowListCopyWindowInfo: () => list };
   const run = vm.runInNewContext(`${source}\nrun`, { $: bridge, Ref: () => [],
     ObjC: { import() {}, castRefToObject: value => value, deepUnwrap: value => vm.runInNewContext('[]').concat(value) } });
-  return run(['7001']).split('\n');
+  return run(pids).split('\n');
 }
 
 test('the window script prints a translucent window so that it parses, and says when it left some out', () => {
@@ -231,6 +232,34 @@ test('the window script prints a translucent window so that it parses, and says 
   assert.equal(windowLines(Array(64).fill(win(1))).includes('window|more'), false);
   const many = windowLines(Array(65).fill(win(1)));
   assert.ok(many.includes('window|more') && many.length === 68);
+});
+
+// #209 added the login window and coreautha to the watched list. They must
+// never use up the room a dialog needs, in the process list or the windows.
+test('login window and coreautha processes and windows never push a dialog out of the lists', () => {
+  const tools = ['awk', 'grep', 'head', 'sed', 'sort'].map(name => {
+    const found = process.env.PATH.split(path.delimiter).map(dir => path.join(dir, name)).find(file => existsSync(file));
+    assert.ok(found, `${name} is not on PATH`);
+    return `${name}() { '${found}' "$@"; }`;
+  });
+  const processes = [`189 ${LOGIN_WINDOW}`, ...Array.from({ length: 40 }, (_, index) => `${600 + index} ${COREAUTHA}`),
+    '7001 /System/Library/CoreServices/SecurityAgent'];
+  // Shell functions stand in for macOS, even after the script resets PATH.
+  const shell = spawnSync('/bin/sh', ['-c', [...tools, "stat() { printf 'operator\\n'; }", "id() { printf 'operator\\n'; }",
+    'ioreg() { return 1; }', 'pmset() { return 1; }', `ps() { printf '%s\\n' ${processes.map(line => `'${line}'`).join(' ')}; }`,
+    'osascript() { shift 4; printf \'%s\\n\' "$@"; }', DESKTOP_STATE_SCRIPT].join('\n')]);
+  const sections = parseProbeOutput(shell.stdout.toString(), DESKTOP_STATE_SECTIONS);
+  const [scope, ...pids] = sections.get('desktop_windows').output.split('\n');
+  assert.equal(scope, 'scope=console_user');
+  assert.deepEqual([pids.slice(0, 3), pids.length], [['7001', 'also', '189'], 34]);
+
+  const at = (pid, layer) => ({ kCGWindowOwnerPID: pid, kCGWindowLayer: layer, kCGWindowBounds: { Width: 420, Height: 184 } });
+  const lines = windowLines([...Array(70).fill(at(189, 2000)), at(7001, 8)], pids);
+  assert.ok(lines.includes('window|7001|8|420|184|1') && lines.includes('window|more'));
+  sections.set('desktop_windows', { status: 0, output: [scope, ...lines].join('\n') });
+  const result = evaluateDesktopState(sections);
+  assert.deepEqual(result.consent_dialog, { owner: 'SecurityAgent', kind: 'authorization' });
+  assert.equal(desktopRefusal(result).code, HUMAN_CONSENT_REQUIRED_CODE);
 });
 
 test('#209: another holder is never the login window case, whatever else is true', () => {
@@ -590,6 +619,69 @@ test('#209: the case on a refusal comes from a probe that started after it, neve
   assert.equal((await slow.read()).secure_input_holder, 'loginwindow');
   const late = await slow.read({ renew: true, timeoutMs: 20 });
   assert.deepEqual([late.sentinel, late.reason, late.secure_input_holder], ['unknown', 'probe_timeout', 'unknown']);
+});
+
+// The probe that names the holder is for the refusal's words. The next input is
+// checked against the lane's own sample, exactly as if that probe never ran.
+test('#209: the probe after a refusal never lets the next input past a lock', async t => {
+  const open = variant(HELD);
+  const locked = variant({ ...HELD, ioreg_console: session({ locked: '"IOConsoleLocked" = Yes' }) });
+  const fail = () => { throw new Error('ssh failed'); };
+  // [what happens, when the Host refuses the first key, what a probe started at `ms` reads, later inputs]
+  const sequences = [
+    ['the probe fails', 500, ms => ms < 500 ? open : ms < 1000 ? fail() : locked, [2600, 9000]],
+    ['the probe hangs', 500, ms => ms < 500 ? open : ms < 1000 ? new Promise(() => {}) : locked, [2600, 9000]],
+    ['the probe reads an open screen just before the lock', 1000, ms => ms < 1500 ? open : locked, [2500, 4600]],
+    ['the first sample failed too and its back-off is over', 10500, ms => ms < 10600 ? fail() : locked, [10700, 12800]],
+  ];
+  for (const [name, refusedAt, desktop, inputs] of sequences) {
+    let now = 0;
+    const { factory, sent } = refusingFactory('secure_input_active');
+    const lane = new TargetLane({ desktopState: { ssh: 'op@mac' }, hostHelper: { sshHost: 'op@mac' } }, async () => {
+      const executor = await factory();
+      return { ...executor, execute: (...args) => { if (!sent.length) now = refusedAt; return executor.execute(...args); } };
+    }, { desktopProbe: async () => desktop(now) });
+    t.after(() => lane.close());
+    lane.desktop.now = () => now;
+    const [first] = await lane.execute([{ action: 'key_tap', key: 'a' }]);
+    assert.equal(first.error.data.code, 'secure_input_active', name);
+    const outcomes = [];
+    for (const at of inputs) {
+      now = at;
+      outcomes.push(await lane.execute([{ action: 'click_element', ref: 'ax:824:0.0.1' }])
+        .then(() => 'sent', error => error.code));
+    }
+    assert.deepEqual([outcomes, sent], [[TARGET_LOCKED_CODE, TARGET_LOCKED_CODE], ['key_tap']], name);
+  }
+});
+
+test('#209: when that probe fails, health in the refused batch still reports the lane sample', async t => {
+  const { probe } = sentinelProbe([variant(HELD), new Error('ssh failed')]);
+  const { factory } = refusingFactory('secure_input_active');
+  const lane = new TargetLane({ desktopState: { ssh: 'op@mac' } }, factory, { desktopProbe: probe });
+  t.after(() => lane.close());
+  const [health, refused] = await lane.execute([{ action: 'health' }, { action: 'key_tap', key: 'a' }]);
+  assert.deepEqual([health.result.desktop_state.sentinel, health.result.desktop_state.locked], ['ok', false]);
+  assert.deepEqual(refused.error.data, { code: 'secure_input_active' }, 'the older sample is not used to name a holder');
+});
+
+test('health says clear only when the lock, the display and every window were read', async () => {
+  const quiet = { pmset_assertions: '', remote_input_processes: 'read=ok' };
+  const line = async (replacements, action = 'health') => (await new McpSession({ async execute() {
+    return [{ result: { detail: 'connected', image: PNG, scaledWidth: 2, scaledHeight: 1,
+      desktop_state: state({ ...quiet, ...replacements }) } }];
+  } }).command({ action })).content.filter(item => item.text?.startsWith('desktop state')).at(-1)?.text;
+  assert.equal(await line({}), 'desktop state: clear');
+  const unread = names => `desktop state: unknown (not fully read: ${names})`;
+  assert.equal(await line({ desktop_windows: windows('window|1925|8|420|184|0.8999999761581421') }), unread('windows'));
+  assert.equal(await line({ desktop_windows: windows('window|more') }), unread('windows'));
+  assert.equal(await line({ desktop_windows: 'scope=other_user' }), unread('display, windows'));
+  assert.equal(await line({ ioreg_console: '' }), unread('screen lock'));
+  assert.equal(await line({ ioreg_console: LOCKED, desktop_windows: windows('window|more') }),
+    'desktop state: screen locked; unknown (not fully read: windows)');
+  // A window that was read still counts, and a screenshot speaks only of what it knows.
+  assert.match(await line({ desktop_windows: windows('window|more', UNC_ALERT) }), /^desktop state: system_alert dialog from UserNotificationCenter on screen; input is refused until a human answers it$/);
+  assert.equal(await line({ desktop_windows: windows('window|more') }, 'screenshot'), undefined);
 });
 
 test('#209: health names the Secure Input holder, the case and the evidence for another input owner', async () => {
