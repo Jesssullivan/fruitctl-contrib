@@ -3,6 +3,7 @@
 // chunking, typed refusals and readback. Mock SSH Host only; no desktop.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import { nativeFactory } from '../lib/broker/server.mjs';
 import { validateTargetTransport } from '../lib/broker/paths.mjs';
 import { normalizeHostCapturePolicy, normalizeHostInputPolicy } from '../lib/broker/host-helper.mjs';
@@ -303,4 +304,57 @@ test('applications "all" validates, needs an app per action and keeps every othe
       assert.equal(response.error.data.code, reason);
     } finally { await refusing.close(); }
   }
+});
+
+// Issue 216: the computer alias dropped a drag's Shift. The Host holds it, so
+// the key's whole life must stay inside the one drag request.
+test('a computer drag with Shift reaches the Host as one drag request that holds it', async () => {
+  let stop = false;
+  const { executor, host } = await executorFor({ answer: () => stop
+    ? { completed: false, stop_reason: 'operator_input_detected', released_events: 5 } : {} });
+  const session = new McpSession(executor);
+  const drag = { action: 'left_click_drag', start_coordinate: [10, 20], coordinate: [30, 40] };
+  try {
+    const held = await session.computer({ ...drag, text: 'shift' });
+    assert.notEqual(held.isError, true, held.content[0].text);
+    const [sent, ...rest] = inputs(host);
+    assert.deepEqual([sent.kind, sent.x, sent.y, sent.to_x, sent.to_y, sent.modifiers], ['drag', 10, 20, 30, 40, ['shift']]);
+    assert.deepEqual(rest, []);
+    // Refused: a modifier the Host does not hold for a drag, and any on a move.
+    for (const input of [{ ...drag, text: 'cmd' }, { action: 'mouse_move', coordinate: [1, 2], text: 'shift' },
+      { action: { type: 'click', x: 1, y: 2 }, text: 'shift' }]) {
+      assert.equal((await session.computer(input)).isError, true, JSON.stringify(input));
+    }
+    assert.equal(inputs(host).length, 1);
+    // The Host stops the drag and releases it. The error says so, and nothing is sent again.
+    stop = true;
+    const stopped = await session.computer({ ...drag, text: 'shift' });
+    assert.equal(stopped.isError, true);
+    assert.deepEqual(inputs(host).map(params => params.kind), ['drag', 'drag']);
+  } finally { await executor.close(); }
+});
+
+test('the Host source holds drag modifiers around the button and lifts them first on a stop', async () => {
+  // The Swift suite runs on a Mac only. This pins the order that the alias relies on.
+  const swift = await fs.readFile(new URL('../FruitctlHost/HostInput.swift', import.meta.url), 'utf8');
+  const section = (from, to) => {
+    const start = swift.indexOf(from);
+    const end = swift.indexOf(to, start);
+    assert.ok(start >= 0 && end > start, `${from} is missing`);
+    return swift.slice(start, end);
+  };
+  const inOrder = (source, marks) => marks.reduce((from, mark) => {
+    const at = source.indexOf(mark, from);
+    assert.ok(at >= 0, `${mark} is missing or out of order`);
+    return at + mark.length;
+  }, 0);
+  const planner = section('enum HostInputPlanner', 'static func duration');
+  const start = planner.indexOf('case .drag:');
+  inOrder(planner.slice(start, planner.indexOf('case .scroll:', start)), ['press(request.modifiers)',
+    '.button(request.button, down: true', '.drag(request.button', '.button(request.button, down: false',
+    'lift(request.modifiers)']);
+  inOrder(section('func releaseHeld() -> Int {', 'return released'), ['for key in heldKeys.reversed()',
+    '.key(key.code, down: false', 'for (button, origin) in heldButtons']);
+  // Every stop of a running plan releases what it holds.
+  inOrder(section('func stop(_ reason: String) {', 'for (index, step)'), ['releaseHeld()']);
 });

@@ -119,6 +119,27 @@ test('every OpenAI field is still accepted, and a null or empty keys asks for no
   assert.deepEqual(batches, [[{ action: 'key_combo', keys: ['ctrl', 'a'] }]]);
 });
 
+test('a field named __proto__ is refused by name in every input tool and sends nothing', async (t) => {
+  const { batches, call } = await connect(t);
+  // JSON.parse makes it an ordinary field, as the stdio transport does. zod
+  // skipped it, or took its value as the prototype of an OpenAI action.
+  for (const [name, args, at] of [
+    ['vnc_command', '{"action":"mouse_click","x":1,"y":2,"__proto__":{"modifiers":["cmd"]}}', ''],
+    ['vnc_command', '{"action":"mouse_click","x":1,"y":2,"__proto__":1}', ''],
+    ['computer', '{"action":"left_click","coordinate":[1,2],"__proto__":{"text":"cmd"}}', ''],
+    ['computer', '{"action":{"type":"click","x":1,"y":2},"__proto__":null}', ''],
+    ['computer', '{"action":{"type":"click","x":1,"y":2,"__proto__":{"button":"right"}}}', ' at action'],
+    ['computer', '{"action":{"type":"click","x":1,"y":2,"__proto__":1}}', ' at action'],
+    ['action_queue', '{"actions":[{"action":"mouse_click","x":1,"y":2}],"__proto__":{"a":1}}', ''],
+    ['action_queue', '{"actions":[{"action":"mouse_click","x":1,"y":2,"__proto__":{"a":1}}]}', ' at actions[0]'],
+  ]) {
+    const result = await call(name, JSON.parse(args));
+    assert.equal(result.isError, true, args);
+    assert.ok(result.content[0].text.endsWith(`Nothing was sent. Unknown field "__proto__"${at}`), result.content[0].text);
+  }
+  assert.deepEqual(batches, []);
+});
+
 // One call per documented action shape. Together they use every published
 // field, so a field that the schema gains or loses fails the test below.
 const pointer = { x: 1, y: 2, app: 'com.example.App', window: 'Title' };

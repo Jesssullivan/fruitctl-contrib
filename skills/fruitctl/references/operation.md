@@ -242,6 +242,7 @@ answers from an earlier image.
 | `double_click {coordinate}` | `double_click {x, y}` | `mouse_double_click` |
 | `mouse_move {coordinate}` | `move {x, y}` | `mouse_move` |
 | `left_click_drag {start_coordinate, coordinate}` | `drag {path}` with two points | `mouse_drag` |
+| `left_click_drag {start_coordinate, coordinate, text}` with `shift` in `text` | | `mouse_drag` with `modifiers` |
 | `key {text}` | `keypress {keys}` | `key_tap` or `key_combo` |
 | `type {text}` | `type {text}` | `key_type` |
 | `scroll {coordinate, scroll_direction, scroll_amount}` | `scroll {x, y, scroll_x, scroll_y}` | `scroll` |
@@ -255,12 +256,21 @@ a macOS save is `cmd+s`. Single letters are sent lowercase; use `type` for
 case-sensitive text. `type` always types and never pastes. OpenAI scroll
 deltas are pixels, sent as one wheel tick per 100 pixels (1 to 20 ticks).
 `wait` and `hold_key` durations are seconds, from 0.05 to 10. `hold_key` holds
-one key and releases it before the call returns; a chord is refused. Click
-modifiers (`shift`, `ctrl`, `alt`, `cmd` and their right-hand forms) apply to
-single clicks only; a double click, triple click or scroll with modifiers is
-refused as `unsupported_action` rather than emulated. An OpenAI `click`,
-`double_click`, `move`, `drag` or `scroll` with held `keys`, for example
-`["SHIFT"]`, is refused the same way. A null or empty `keys` is accepted.
+one key and releases it before the call returns; a chord is refused.
+
+Modifiers in `text` (`shift`, `ctrl`, `alt`, `cmd` and their right-hand forms)
+are held or refused, never dropped:
+
+- A single click holds any of them.
+- `left_click_drag` holds `shift` or `Shift_R` only, on the Host input route
+  only. The Host presses it before the button and releases it after, also when
+  the drag is stopped. Any other modifier is refused as `unsupported_action`.
+- A double click, triple click, `scroll` or `mouse_move` with `text` is refused
+  as `unsupported_action`.
+- `text` beside an OpenAI action object is refused as `invalid_arguments`. An
+  OpenAI `click`, `double_click`, `move`, `drag` or `scroll` with held `keys`,
+  for example `["SHIFT"]`, is refused as `unsupported_action`.
+- An empty `text` and a null or empty `keys` ask for nothing and are accepted.
 
 Some actions need a backend method that this build may not advertise:
 
@@ -268,6 +278,7 @@ Some actions need a backend method that this build may not advertise:
 | --- | --- |
 | `triple_click` | `triple_click` |
 | `hold_key`, or a click with `text` modifiers | `hold_key` (modifier clicks shipped with it; an older controller would click unmodified) |
+| `left_click_drag` with `shift` in `text` | `activate_app` (only the Host input route advertises it, and only that route holds a key for a drag) |
 | `cursor_position` | `cursor_position` |
 | `zoom {region}` | `zoom` (a new capture of the region, never a crop of an older image) |
 | OpenAI `drag` with more than two points | `mouse_down`, `mouse_up` |
