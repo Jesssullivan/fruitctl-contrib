@@ -595,6 +595,7 @@ test('every registered code has one next step and untyped codes have none', asyn
     const text = errorHint('secure_input_active', { secure_input_holder: 'loginwindow', secure_input_case: kind });
     assert.equal(text, `code: secure_input_active; secure_input_holder=loginwindow; secure_input_case=${kind}\nnext: ${step}`);
     assert.ok(text.length <= 300 && !/[—–]/.test(text), kind);
+    assert.match(step, /Do not type\./, `${kind} is a refusal and says so`);
     assert.equal(errorHint('input_target_mismatch', { secure_input_case: kind }), errorHint('input_target_mismatch'));
   }
   for (const kind of ['unknown', 'constructor', 'toString', undefined]) {

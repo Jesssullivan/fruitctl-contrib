@@ -8,9 +8,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { evaluateDesktopState, desktopRefusal, desktopStateOptions, DesktopSentinel, withSecureInputCase,
+import { evaluateDesktopState, desktopRefusal, desktopStateOptions, DesktopSentinel, withSecureInputCase, DIALOG_OWNERS,
   DESKTOP_STATE_SCRIPT, DESKTOP_STATE_SECTIONS } from '../lib/broker/desktop-state.mjs';
 import { parseProbeOutput } from '../lib/install/macos-preflight.mjs';
 import { createBroker, TargetLane } from '../lib/broker/server.mjs';
@@ -145,6 +146,8 @@ test('#209: any false or unreadable fact is login_window, never login_window_unl
     'the holder is not the watched login window': { dialog_owners: watched().replace('  189 ', '  190 ') },
     'the process list was not read': { dialog_owners: 'read=failed' },
     'the windows were not read': { desktop_windows: ['scope=console_user', 'displays=ok', 'display|2|0|1', 'windows=failed'].join('\n') },
+    'one window line did not parse': { desktop_windows: windows('window|642|8|260|300|0.8999999761581421') },
+    'more windows were on screen than the script prints': { desktop_windows: windows('window|more') },
     'the windows belong to another user': { desktop_windows: 'scope=other_user' },
     'the login window is on screen': { desktop_windows: windows('window|189|2000|1440|900|1') },
     'a system alert is on screen': { desktop_windows: windows(UNC_ALERT) },
@@ -155,6 +158,79 @@ test('#209: any false or unreadable fact is login_window, never login_window_unl
     const result = state({ ...HELD, ...change });
     assert.deepEqual([result.secure_input_holder, result.secure_input_case], ['loginwindow', 'login_window'], doubt);
   }
+});
+
+// The broker's own refusals must not lapse because Secure Input is held, by
+// the login window or by any app: that is when a real prompt can be up.
+test('#209: a Secure Input hold lifts no refusal for a lock, the login window, display sleep or a dialog', () => {
+  const asleep = ['scope=console_user', 'displays=ok', 'display|2|1|1', 'windows=ok'].join('\n');
+  const blocked = [
+    ['the console is locked', { ioreg_console: session({ locked: '"IOConsoleLocked" = Yes' }) },
+      TARGET_LOCKED_CODE, { reason: 'target_locked', console: 'locked' }],
+    ['the session reports a locked screen', { ioreg_console: session({ extra: '"CGSSessionScreenIsLocked"=Yes,' }) },
+      TARGET_LOCKED_CODE, { reason: 'target_locked', console: 'locked' }],
+    ['the login window is up', { console: 'root', desktop_windows: 'scope=no_console_user' },
+      TARGET_LOCKED_CODE, { reason: 'target_locked', console: 'loginwindow' }],
+    ['the display is asleep', { desktop_windows: asleep }, 'display_asleep', { reason: 'display_asleep' }],
+    ...DIALOG_OWNERS.map(({ process: owner, kind }) => [`a ${owner} dialog is up`,
+      { dialog_owners: watched(` 7001 /System/Library/CoreServices/${owner}`), desktop_windows: windows('window|7001|8|420|184|1') },
+      HUMAN_CONSENT_REQUIRED_CODE, { reason: 'human_consent_required', owner, kind }]),
+  ];
+  for (const [holder, path] of [['loginwindow', LOGIN_WINDOW], ['Messages', '/System/Applications/Messages.app/Contents/MacOS/Messages']]) {
+    const held = { ...HELD, secure_input_process: `pid=189|${path}` };
+    assert.equal(desktopRefusal(state(held)), null, holder);
+    for (const [name, change, code, data] of blocked) {
+      const result = state({ ...held, ...change });
+      assert.equal(result.secure_input_holder, holder, name);
+      const refused = desktopRefusal(result);
+      assert.deepEqual([refused?.code, refused?.data], [code, data], `${holder}: ${name}`);
+      assert.ok(isPreAdmissionRefusal(refused), name);
+    }
+  }
+});
+
+test('a window line that does not parse makes "no dialog" unknown and hides no other window', () => {
+  const PROMPT = ' 7001 /System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent';
+  const seen = (...lines) => state({ ...HELD, dialog_owners: watched(PROMPT), desktop_windows: windows(...lines) });
+  for (const line of ['window|7001|8|420|184|0.8999999761581421', 'window|7001|8|420|184|NaN', 'window|7001|8|-1|184|1',
+    'window|7001', 'window|more']) {
+    const lost = seen(line);
+    assert.deepEqual([lost.consent_dialog, lost.screen_saver, lost.secure_input_case], ['unknown', 'unknown', 'login_window'], line);
+    // Windows that did parse still count, before and after it.
+    for (const lines of [[line, 'window|7001|8|420|184|0.9'], ['window|7001|8|420|184|0.9', line]]) {
+      const kept = seen(...lines);
+      assert.deepEqual(kept.consent_dialog, { owner: 'SecurityAgent', kind: 'authorization' }, line);
+      assert.equal(desktopRefusal(kept).code, HUMAN_CONSENT_REQUIRED_CODE, line);
+    }
+    assert.equal(seen(line, 'window|4410|1000|1440|900|1').screen_saver, true, line);
+  }
+});
+
+/** The probe's window script, run with macOS stubbed: its own printed lines. */
+function windowLines(list) {
+  const source = /osascript -l JavaScript -e '([^']+)' /.exec(DESKTOP_STATE_SCRIPT)[1];
+  const bridge = { CGGetOnlineDisplayList: (_max, ids, count) => { ids[0] = 2; count[0] = 1; return 0; },
+    CGDisplayIsAsleep: () => false, CGDisplayIsMain: () => true, CGWindowListCopyWindowInfo: () => list };
+  const run = vm.runInNewContext(`${source}\nrun`, { $: bridge, Ref: () => [],
+    ObjC: { import() {}, castRefToObject: value => value, deepUnwrap: value => vm.runInNewContext('[]').concat(value) } });
+  return run(['7001']).split('\n');
+}
+
+test('the window script prints a translucent window so that it parses, and says when it left some out', () => {
+  const win = alpha => ({ kCGWindowOwnerPID: 7001, kCGWindowLayer: 8, kCGWindowBounds: { Width: 420, Height: 184 },
+    ...(alpha === undefined ? {} : { kCGWindowAlpha: alpha }) });
+  // macOS returns alpha as a 32-bit float: 0.9 arrives as 0.8999999761581421.
+  for (const [alpha, printed] of [[Math.fround(0.9), '0.9'], [Math.fround(1 / 3), '0.334'], [1e-9, '0.001'], [1, '1'], [0, '0'], [undefined, '1']]) {
+    const lines = windowLines([win(alpha), { ...win(1), kCGWindowOwnerPID: 861 }]);
+    assert.deepEqual(lines, ['displays=ok', 'display|2|0|1', 'windows=ok', `window|7001|8|420|184|${printed}`]);
+    const result = state({ ...HELD, dialog_owners: watched(' 7001 /System/Library/CoreServices/SecurityAgent'),
+      desktop_windows: ['scope=console_user', ...lines].join('\n') });
+    assert.deepEqual([result.consent_dialog?.owner ?? result.consent_dialog, result.secure_input_case],
+      alpha === 0 ? [null, 'login_window_unlocked'] : ['SecurityAgent', 'login_window'], String(alpha));
+  }
+  assert.equal(windowLines(Array(64).fill(win(1))).includes('window|more'), false);
+  const many = windowLines(Array(65).fill(win(1)));
+  assert.ok(many.includes('window|more') && many.length === 68);
 });
 
 test('#209: another holder is never the login window case, whatever else is true', () => {
@@ -455,7 +531,7 @@ test('#209: a Host secure_input_active refusal stands and names the holder, the 
   const cases = [
     [HELD, 'loginwindow', 'login_window_unlocked', /another app may be the real holder\. Ask the human to quit password managers/],
     [{ ...HELD, desktop_windows: windows('window|189|2000|1440|900|1') }, 'loginwindow', 'login_window', /unlock the screen or answer its prompt/],
-    [{ ...HELD, secure_input_process: 'pid=189|/Applications/KeePassXC.app/Contents/MacOS/KeePassXC' }, 'KeePassXC', 'app', /finish or close its password field/],
+    [{ ...HELD, secure_input_process: 'pid=189|/Applications/KeePassXC.app/Contents/MacOS/KeePassXC' }, 'KeePassXC', 'app', /close its password field or quit it\. If the hold stays, ask them to quit password managers/],
     [{}, 'none', 'none', /No app holds Secure Input now\. A password field may have focus/],
   ];
   for (const [sections, holder, kind, step] of cases) {
@@ -477,6 +553,45 @@ test('#209: a Host secure_input_active refusal stands and names the holder, the 
   assert.deepEqual(withSecureInputCase(results, state(HELD)), results);
 });
 
+test('#209: the case on a refusal comes from a probe that started after it, never from an older sample', async t => {
+  const alert = { ...HELD, desktop_windows: windows(UNC_ALERT) };
+  const cases = [
+    ['a hold that began after the cached sample', [variant(), variant(HELD)], 'loginwindow', 'login_window_unlocked'],
+    ['a prompt that appeared after the cached sample', [variant(HELD), variant(alert)], 'loginwindow', 'login_window'],
+    ['a hold that ended after the cached sample', [variant(HELD), variant()], 'none', 'none'],
+  ];
+  for (const [name, outputs, holder, kind] of cases) {
+    const { probe, calls } = sentinelProbe(outputs);
+    const { data } = await refusedKey(t, 'secure_input_active', { probe });
+    assert.deepEqual(data, { secure_input_holder: holder, secure_input_case: kind }, name);
+    assert.equal(calls.length, 2, name);
+  }
+  // Any other refusal, and any success, still uses the cache.
+  const other = sentinelProbe([variant(HELD)]);
+  await refusedKey(t, 'input_target_mismatch', { probe: other.probe });
+  assert.equal(other.calls.length, 1);
+  // A failed probe keeps its back-off.
+  const failing = sentinelProbe([new Error('ssh failed')]);
+  await refusedKey(t, 'secure_input_active', { probe: failing.probe });
+  assert.equal(failing.calls.length, 1);
+
+  // A probe already running when the caller asks may have read too early.
+  let release;
+  const early = new Promise(resolve => { release = resolve; });
+  const outputs = sentinelProbe([() => early, variant(HELD)]);
+  const sentinel = new DesktopSentinel({ ssh: 'op@mac', probe: outputs.probe });
+  void sentinel.refresh();
+  const renewed = sentinel.read({ renew: true });
+  release(variant());
+  assert.equal((await renewed).secure_input_holder, 'loginwindow');
+  assert.equal(outputs.calls.length, 2);
+  // A slow second probe gives no name at all, not the older one.
+  const slow = new DesktopSentinel({ ssh: 'op@mac', probe: sentinelProbe([variant(HELD), () => new Promise(() => {})]).probe });
+  assert.equal((await slow.read()).secure_input_holder, 'loginwindow');
+  const late = await slow.read({ renew: true, timeoutMs: 20 });
+  assert.deepEqual([late.sentinel, late.reason, late.secure_input_holder], ['unknown', 'probe_timeout', 'unknown']);
+});
+
 test('#209: health names the Secure Input holder, the case and the evidence for another input owner', async () => {
   const line = async desktop => (await new McpSession({ async execute() {
     return [{ result: { detail: 'connected', desktop_state: desktop } }];
@@ -487,7 +602,8 @@ test('#209: health names the Secure Input holder, the case and the evidence for 
   assert.equal(await line(state({ ...quiet, ioreg_console: session({ locked: '"IOConsoleLocked" = Yes' }) })),
     'desktop state: screen locked; Secure Input held by loginwindow, so ask the human to unlock the screen or answer its prompt');
   assert.equal(await line(state({ ...quiet, secure_input_process: 'pid=189|/Applications/1Password.app/Contents/MacOS/1Password' })),
-    'desktop state: Secure Input held by 1Password, so ask the human to finish or close its password field');
+    'desktop state: Secure Input held by 1Password, so ask the human to close its password field or quit it, ' +
+    'then to quit password managers such as KeePassXC if the hold stays');
   // An older broker sends no case: the name stands alone.
   const { secure_input_case: _case, ...older } = state(quiet);
   assert.equal(await line(older), 'desktop state: Secure Input held by loginwindow');
