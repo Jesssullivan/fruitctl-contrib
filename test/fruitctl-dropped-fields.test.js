@@ -14,6 +14,7 @@ import { createNativeExecutor } from '../index.js';
 import { nativeFactory } from '../lib/broker/server.mjs';
 import { isPreAdmissionRefusal } from '../lib/mcp/capabilities.js';
 import { createMcpServer } from '../lib/mcp/server.js';
+import { ANTHROPIC_ACTIONS, OPENAI_ACTIONS } from '../tools/computer-alias.js';
 import { hostOnlyProfile, hostSequence, snapshot } from './host-mock.mjs';
 
 const LOGIC = 'com.apple.logic10';
@@ -275,8 +276,106 @@ test('an executor refuses a dropped field from a caller that skips the MCP serve
       await assert.rejects(route.executor.execute([{ action: 'mouse_click', ...at, clicks: 2 }]), /field "clicks"/);
       assert.deepEqual(route.sent(), []);
     }
+    // Only this caller can send a `key` that is not text. keys won and a plain r went out.
+    for (const key of [['cmd'], [], { modifier: 'cmd' }, true, false, 0, '']) {
+      const step = { action: 'key_combo', key, keys: ['r'] };
+      await assert.rejects(route.executor.execute([{ action: 'wait', ms: 50 }, step]), error =>
+        isPreAdmissionRefusal(error) && error.code === 'invalid_input' && /"key" or field "keys"/.test(error.message),
+      JSON.stringify(step));
+      assert.deepEqual(route.sent(), [], JSON.stringify(step));
+    }
+    // An absent or null key names nothing, so keys stand alone.
+    for (const step of [{ keys: ['cmd', 's'] }, { key: null, keys: ['cmd', 's'] }]) {
+      await route.executor.execute([{ action: 'key_combo', ...step }]);
+    }
+    assert.deepEqual(route.sent().flatMap(({ keys }) => keys ? [keys] : []), [['cmd', 's'], ['cmd', 's']]);
     // The refusal is made before admission, so the lane still works.
     assert.equal((await route.call('vnc_command', { action: 'key_tap', key: 'escape' })).isError, undefined);
+  }
+});
+
+// The computer tool: a valid call of each Anthropic action, then every field it
+// uses. app and window go on any call. Written out here, as ACTIONS is above.
+const point = [1, 2];
+const COMPUTER = {
+  screenshot: [{}, []], cursor_position: [{}, []], wait: [{ duration: 0.05 }, ['duration']],
+  left_click: [{ coordinate: point }, ['coordinate', 'text']], right_click: [{ coordinate: point }, ['coordinate', 'text']],
+  middle_click: [{ coordinate: point }, ['coordinate', 'text']],
+  // These four refuse `text` as unsupported_action: test/fruitctl-computer-alias.
+  double_click: [{ coordinate: point }, ['coordinate', 'text']], triple_click: [{ coordinate: point }, ['coordinate', 'text']],
+  mouse_move: [{ coordinate: point }, ['coordinate', 'text']],
+  scroll: [{ coordinate: point, scroll_direction: 'down' }, ['coordinate', 'text', 'scroll_direction', 'scroll_amount']],
+  left_click_drag: [{ start_coordinate: point, coordinate: [3, 4] }, ['start_coordinate', 'coordinate', 'text']],
+  key: [{ text: 'r' }, ['text']], type: [{ text: 'r' }, ['text']],
+  hold_key: [{ text: 'r', duration: 0.05 }, ['text', 'duration']], zoom: [{ region: [0, 0, 30, 40] }, ['region']],
+};
+const COMPUTER_VALUES = { coordinate: [50, 60], start_coordinate: [50, 60], text: 'shift', scroll_direction: 'up',
+  scroll_amount: 2, duration: 1, region: [0, 0, 9, 9] };
+const OPENAI = [{ type: 'click', ...at, button: 'left' }, { type: 'double_click', ...at }, { type: 'move', ...at },
+  { type: 'drag', path: [at, { x: 3, y: 4 }] }, { type: 'scroll', ...at, scroll_y: 100 }, { type: 'keypress', keys: ['r'] },
+  { type: 'type', text: 'r' }, { type: 'screenshot' }, { type: 'wait' }];
+
+for (const [name, open] of [['Host', hostRoute], ['VNC', vncRoute]]) {
+  test(`${name} route: computer refuses every field that an action does not use, by name, and sends nothing`, async (t) => {
+    const route = await open(t);
+    const { properties } = (await route.client.listTools()).tools.find(tool => tool.name === 'computer').inputSchema;
+    // A new action or field has to be added here with the fields it uses.
+    assert.deepEqual(['action', ...target, ...Object.keys(COMPUTER_VALUES)].sort(), Object.keys(properties).sort());
+    assert.deepEqual([...Object.keys(COMPUTER), 'left_mouse_down', 'left_mouse_up'].sort(), [...ANTHROPIC_ACTIONS].sort());
+    assert.deepEqual(OPENAI.map(({ type }) => type).sort(), [...OPENAI_ACTIONS].sort());
+    const refuses = async (args, fields) => {
+      const label = JSON.stringify(args);
+      route.reset();
+      const result = await route.call('computer', args);
+      assert.equal(result.isError, true, label);
+      const { text } = result.content[0];
+      assert.match(text, /Nothing was sent\./, label);
+      for (const field of fields) assert.ok(text.includes(`"${field}"`), `${label}: ${text}`);
+      assert.equal(result.structuredContent.code, 'invalid_arguments', label);
+      assert.equal(result.structuredContent.alias.action, args.action.type ?? args.action, label);
+      assert.deepEqual(route.sent(), [], label);
+    };
+    let count = 0;
+    for (const [field, value] of Object.entries(COMPUTER_VALUES)) {
+      for (const [action, [own, used]] of Object.entries(COMPUTER)) {
+        if (used.includes(field)) continue;
+        for (const fields of [own, { ...own, app: LOGIC, window: 'W' }]) {
+          await refuses({ action, ...fields, [field]: value }, [field]);
+          count += 1;
+        }
+      }
+      for (const action of OPENAI) {
+        await refuses({ action, [field]: value }, [field]);
+        count += 1;
+      }
+    }
+    // 80 unused fields of Anthropic actions, each with and without app and window, and 7 beside each of 9 objects.
+    assert.equal(count, 223);
+    await refuses({ action: 'type', text: 'r', coordinate: [5, 6], duration: 1 }, ['coordinate', 'duration']);
+    await refuses({ action: OPENAI[0], coordinate: [50, 60], text: 'shift' }, ['coordinate', 'text']);
+  });
+}
+
+test('computer still accepts every documented shape, and an empty unused field asks for nothing', async (t) => {
+  for (const [open, refuses] of [[hostRoute, ['cursor_position', 'hold_key', 'zoom']], [vncRoute, []]]) {
+    const route = await open(t);
+    const passes = async (args) => {
+      const result = await route.call('computer', args);
+      assert.equal(result.isError, undefined, `${JSON.stringify(args)}: ${result.content[0].text}`);
+    };
+    for (const [action, [own, used]] of Object.entries(COMPUTER).filter(([action]) => !refuses.includes(action))) {
+      const unused = Object.fromEntries(['coordinate', 'start_coordinate', 'region', 'text']
+        .filter(field => !used.includes(field)).map(field => [field, field === 'text' ? '' : []]));
+      const named = action === 'hold_key' ? {} : { app: LOGIC, window: 'W' };
+      for (const fields of [own, { ...own, ...named, ...unused }]) await passes({ action, ...fields });
+    }
+    await passes({ action: 'scroll', coordinate: point, scroll_direction: 'up', scroll_amount: 2 });
+    // A Host-only target does not advertise hold_key, so computer refuses a modified click there.
+    if (open === vncRoute) await passes({ action: 'left_click', coordinate: point, text: 'cmd' });
+    for (const action of OPENAI) {
+      await passes({ action });
+      await passes({ action, app: LOGIC, window: 'W', text: '', coordinate: [] });
+    }
   }
 });
 

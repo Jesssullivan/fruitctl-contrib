@@ -287,6 +287,11 @@ are held or refused, never dropped:
   for example `["SHIFT"]`, is refused as `unsupported_action`.
 - An empty `text` and a null or empty `keys` ask for nothing and are accepted.
 
+Any other field that the action does not use is refused by name as
+`invalid_arguments`, for example `type {text, coordinate}`. Click first, then
+type. Only `app` and `window` go beside an OpenAI action object. An empty field
+asks for nothing.
+
 Some actions need a backend method that this build may not advertise:
 
 | Alias action | Needs |
