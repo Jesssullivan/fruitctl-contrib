@@ -28,7 +28,8 @@ let running;
  * that waits for one, `held: true` makes it stand still and move only in
  * `advance(ms)`. So the test first sees what the child did and then lets time
  * pass. It needs a `timeout` of the runner, which ends a hang. A clock that runs
- * suits a child that no test waits for, such as the ssh of the desktop probe.
+ * suits a child whose answer changes no result, such as the ssh of the desktop
+ * probe.
  *
  * The end of a test must come too. Its cleanup gets a clock that runs. The
  * file ends `openMs` real milliseconds later if the cleanup still waits, or if
