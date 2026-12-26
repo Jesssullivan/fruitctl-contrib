@@ -200,7 +200,8 @@ async function fixture(t, mode = 'normal', helperMode = 'normal') {
     VNC_PASSWORD: 'owned-synthetic-permit-fixture', FRUITCTL_PERMIT_EVENTS: eventsPath, FRUITCTL_PERMIT_MODE: mode,
   } });
   let helper, executor;
-  const events = async () => (await fs.readFile(eventsPath, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+  // A child may be in the middle of its last line. Only ended lines count.
+  const events = async () => (await fs.readFile(eventsPath, 'utf8')).split('\n').slice(0, -1).map(line => JSON.parse(line));
   const host = async () => {
     // Process launch is fixture setup, outside the resident helper's strict
     // receipt budget. The channel still exercises real Node pipes and timers.

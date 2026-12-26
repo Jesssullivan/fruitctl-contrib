@@ -87,7 +87,8 @@ async function fixture(t, mode = 'never-ready') {
     }
     await fs.rm(directory, { recursive: true, force: true });
   });
-  const events = async () => (await fs.readFile(eventsPath, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+  // A child may be in the middle of its last line. Only ended lines count.
+  const events = async () => (await fs.readFile(eventsPath, 'utf8')).split('\n').slice(0, -1).map(line => JSON.parse(line));
   const ownership = async () => {
     let started;
     await waitUntil(async () => { started = (await events()).find(event => event.event === 'started'); return started; }, 'owned fixture did not start');

@@ -72,7 +72,8 @@ async function fixture(t, mode = 'slow-exit') {
   await fs.writeFile(daemonPath, `#!${process.execPath}\n${source}`, { mode: 0o700, flag: 'wx' });
   await fs.writeFile(eventsPath, '', { mode: 0o600, flag: 'wx' });
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  const events = async () => (await fs.readFile(eventsPath, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+  // A child may be in the middle of its last line. Only ended lines count.
+  const events = async () => (await fs.readFile(eventsPath, 'utf8')).split('\n').slice(0, -1).map(line => JSON.parse(line));
   const proveChild = async native => {
     const pid = native.child.pid;
     await waitUntil(async () => (await events()).some(event => event.event === 'started' && event.pid === pid), 'owned child did not start');
