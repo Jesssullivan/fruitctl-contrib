@@ -9,6 +9,10 @@ import { crc32, deflateSync } from 'node:zlib';
 import { createHostHelperExecutor, hostHelperFailureCause } from '../lib/broker/host-helper.mjs';
 import { createNativeExecutor } from '../lib/mcp/native.js';
 import { vncCommandTool, actionQueueTool } from '../tools/index.js';
+import { virtualTime } from './support/virtual-time.mjs';
+
+// The held clock never ends a wait, so a hang ends at this runner timeout.
+const HELD_TIMEOUT = { timeout: 120000 };
 
 const protocol = 'fruitctl.native-input-permit.v1';
 const geometry = { nativeWidth: 16, nativeHeight: 8, scaledWidth: 8, scaledHeight: 4,
@@ -37,14 +41,17 @@ const nativeSource = `
 const fs = require('node:fs');
 const readline = require('node:readline');
 const { randomUUID } = require('node:crypto');
-const now = () => performance.now();
+// A held permit clock stands still. In 'held-until-input' it runs from the
+// first input on, so that reaching the input is not part of the lease.
+let heldAt = ['held-until-input', 'held-clock'].includes(process.env.FRUITCTL_PERMIT_MODE) ? Math.floor(performance.now()) : undefined, heldMs = 0;
+const now = () => (heldAt ?? performance.now()) - heldMs;
 const record = (event, extra = {}) => fs.appendFileSync(process.env.FRUITCTL_PERMIT_EVENTS,
   JSON.stringify({ event, pid: process.pid, ppid: process.ppid, ...extra }) + '\\n');
 const emit = value => process.stdout.write(JSON.stringify(value) + '\\n');
 const geometry = ${JSON.stringify(geometry)};
 const protocol = ${JSON.stringify(protocol)};
 const mode = process.env.FRUITCTL_PERMIT_MODE;
-let pending, current, terminal = false, timer, healthCount = 0, active;
+let pending, current, terminal = false, timer, healthCount = 0, active, lateAck;
 const fail = (request, message) => {
   terminal = true; clearTimeout(timer);
   record('native-permit-terminal', { message });
@@ -78,9 +85,10 @@ async function handle(request) {
       fail(request, 'Native permit binding or sequence changed'); return;
     }
     pending = { binding: params, start: now(), challenge: randomUUID() };
-    if (mode === 'late-begin' || mode === 'too-late-begin') {
-      setTimeout(() => { emit({ id: request.id, result: receipt(pending) });
-        emit({ method: 'ready', params: { scaledWidth: 8, scaledHeight: 4 } }); record('native-late-ack'); }, mode === 'too-late-begin' ? 550 : 120);
+    if (mode === 'late-begin') {
+      // Late means after the caller gave up. SIGTERM is how that shows here.
+      lateAck = () => { emit({ id: request.id, result: receipt(pending) });
+        emit({ method: 'ready', params: { scaledWidth: 8, scaledHeight: 4 } }); record('native-late-ack'); };
       return;
     }
     emit({ id: request.id, result: receipt(pending) }); return;
@@ -105,13 +113,14 @@ async function handle(request) {
   if (request.method === 'screenshot') { record('forbidden-raw-capture'); process.exit(71); }
   if (request.method === 'key_type') {
     if (terminal || !current || now() >= current.until) { fail(request, 'Native input permit expired'); return; }
+    if (mode === 'held-until-input' && heldAt !== undefined) { heldMs = performance.now() - heldAt; heldAt = undefined; }
     record('native-input-start');
     active = { id: request.id, tick: setInterval(() => {
       if (terminal || now() >= current.until) { expire(); return; }
       record('native-input-event');
     }, 40) };
     setTimeout(() => { if (!active) return; clearInterval(active.tick); active = undefined;
-      record('native-input-end'); emit({ id: request.id, result: { detail: 'OK' } }); }, 1250); return;
+      record('native-input-end'); emit({ id: request.id, result: { detail: 'OK' } }); }, mode === 'held-clock' ? 60000 : 1250); return;
   }
   if (terminal || !current || now() >= current.until) { fail(request, 'Native input permit expired'); return; }
   record('native-input-event'); emit({ id: request.id, result: { detail: 'OK' } });
@@ -121,7 +130,7 @@ async function main() {
   for await (const bytes of fs.createReadStream(null, { fd: 3 })) credential = Buffer.concat([credential, bytes]);
   if (credential.readUInt32BE(0) !== credential.length - 4 || Object.hasOwn(process.env, 'VNC_PASSWORD')) process.exit(70);
   credential.fill(0); record('native-started');
-  if (mode === 'late-begin' || mode === 'too-late-begin') process.on('SIGTERM', () => { record('native-owned-term'); setTimeout(() => process.exit(0), 200); });
+  if (mode === 'late-begin') process.on('SIGTERM', () => { record('native-owned-term'); lateAck?.(); setTimeout(() => process.exit(0), 200); });
   emit({ method: 'ready', params: { scaledWidth: 8, scaledHeight: 4 } });
   for await (const line of readline.createInterface({ input: process.stdin })) handle(JSON.parse(line)).catch(() => process.exit(70));
 }
@@ -156,10 +165,13 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 });
 `;
 
+// What a real child does takes real time, also while a test holds the clock.
+const realNow = performance.now.bind(performance);
+
 async function waitUntil(predicate, message, timeoutMs = 2000) {
-  const deadline = performance.now() + timeoutMs;
+  const deadline = realNow() + timeoutMs;
   while (!await predicate()) {
-    if (performance.now() >= deadline) assert.fail(message);
+    if (realNow() >= deadline) assert.fail(message);
     await delay(5);
   }
 }
@@ -329,9 +341,13 @@ test('changed adopted native allocation refuses successor input and never replay
   assert.equal((await owned.events()).filter(event => event.event === 'native-input-event').length, 1);
 });
 
-test('timed-out private control ignores its late acknowledgement and ready frame', async t => {
+test('timed-out private control ignores its late acknowledgement and ready frame', HELD_TIMEOUT, async t => {
   const owned = await fixture(t, 'late-begin');
-  await assert.rejects(owned.native.inputPermitControl('begin_input_permit', binding, { timeoutMs: 40 }), /deadline/);
+  const clock = virtualTime(t, { held: true });
+  const timedOut = assert.rejects(owned.native.inputPermitControl('begin_input_permit', binding, { timeoutMs: 40 }), /deadline/);
+  await waitUntil(async () => (await owned.events()).some(event => event.method === 'begin_input_permit'), 'private control did not start');
+  await clock.advance(40);
+  await timedOut;
   await waitUntil(async () => (await owned.events()).some(event => event.event === 'native-late-ack'), 'owned fixture did not emit its late acknowledgement');
   assert.equal(owned.native.isReady, false); assert.equal(owned.native.terminal, true);
   await assert.rejects(owned.native.execute([{ action: 'key_tap', key: 'enter' }]), /Daemon not ready/);
@@ -372,37 +388,46 @@ test('a native grant acknowledgement cannot revive an expired local helper owner
   assert.equal((await owned.events()).filter(event => event.event === 'native-request').length, requests);
 });
 
-test('a shorter helper lease bounds native authorization and cancels active input', async t => {
-  const owned = await fixture(t, 'normal', 'short-lease');
-  const executor = await owned.host();
-  const permitExpired = error => {
-    // Either independent expiry guard can finish first. A native refusal is
-    // wrapped by the helper; require its structured permit error, not merely
-    // the generic wrapper message.
-    if (error.message === 'Native operation failed') {
-      assert.equal(error.responses?.length, 1);
-      assert.deepEqual(error.responses[0].error, {
-        code: -32000, message: 'Native input permit expired',
-      });
-    } else assert.match(error.message, /permit expired|Daemon not ready/);
-    return true;
-  };
-  await assert.rejects(executor.execute([{ action: 'key_type', text: 'synthetic-only' }]), permitExpired);
-  await executor.close();
-  await owned.native.closed;
-  assert.ok(executor.failed);
-  assert.equal(owned.native.terminal, true);
-  assert.equal(owned.native.pending.size, 0);
-  assert.ok(owned.native.child.exitCode !== null || owned.native.child.signalCode !== null);
-  assert.ok(owned.helper().exitCode !== null || owned.helper().signalCode !== null);
-  const events = await owned.events();
-  const grant = events.find(event => event.method === 'grant_input_permit');
-  assert.equal(grant.params.lease_remaining_ms, 100);
-  assert.ok(events.some(event => event.event === 'native-input-start'));
-  assert.ok(!events.some(event => event.event === 'native-input-end' || event.event === 'forbidden-raw-capture'));
-  await assert.rejects(executor.execute([{ action: 'key_tap', key: 'tab' }]), permitExpired);
-  assert.deepEqual(await owned.events(), events, 'terminal ownership must dispatch no successor request');
-});
+// The native process and the helper executor each time the same 100 ms lease.
+// One clock stands still while the other ends the input.
+for (const [guard, mode] of [['native', 'held-until-input'], ['helper', 'held-clock']]) {
+  test(`a shorter helper lease bounds native authorization and cancels active input, ended by the ${guard} guard`, HELD_TIMEOUT, async t => {
+    const owned = await fixture(t, mode, 'short-lease');
+    const executor = await owned.host();
+    const clock = virtualTime(t, { held: true });
+    const permitExpired = error => {
+      // Either independent expiry guard can finish first. A native refusal is
+      // wrapped by the helper; require its structured permit error, not merely
+      // the generic wrapper message.
+      if (error.message === 'Native operation failed') {
+        assert.equal(error.responses?.length, 1);
+        assert.deepEqual(error.responses[0].error, {
+          code: -32000, message: 'Native input permit expired',
+        });
+      } else assert.match(error.message, /permit expired|Daemon not ready/);
+      return true;
+    };
+    const expired = assert.rejects(executor.execute([{ action: 'key_type', text: 'synthetic-only' }]), permitExpired);
+    await waitUntil(async () => (await owned.events()).some(event => event.event === 'native-input-start'), 'the input did not start');
+    if (guard === 'helper') await clock.advance(100);
+    await expired;
+    await executor.close();
+    await owned.native.closed;
+    assert.ok(executor.failed);
+    assert.equal(owned.native.terminal, true);
+    assert.equal(owned.native.pending.size, 0);
+    assert.ok(owned.native.child.exitCode !== null || owned.native.child.signalCode !== null);
+    assert.ok(owned.helper().exitCode !== null || owned.helper().signalCode !== null);
+    const events = await owned.events();
+    const grant = events.find(event => event.method === 'grant_input_permit');
+    assert.equal(grant.params.lease_remaining_ms, 100);
+    assert.ok(events.some(event => event.event === 'native-input-start'));
+    assert.equal(events.some(event => event.event === 'native-expired'), guard === 'native');
+    assert.ok(!events.some(event => event.event === 'native-input-end' || event.event === 'forbidden-raw-capture'));
+    await assert.rejects(executor.execute([{ action: 'key_tap', key: 'tab' }]), permitExpired);
+    assert.deepEqual(await owned.events(), events, 'terminal ownership must dispatch no successor request');
+  });
+}
 
 test('expired native permit rejects a fresh challenge and old grant without successor input', async t => {
   const { native, events } = await fixture(t);
@@ -420,7 +445,7 @@ test('expired native permit rejects a fresh challenge and old grant without succ
 
 
 test('the actual bounded native control deadline keeps its first cause after a late ACK', async t => {
-  const owned = await fixture(t, 'too-late-begin');
+  const owned = await fixture(t, 'late-begin');
   const executor = await owned.host();
   await assert.rejects(executor.execute([{ action: 'key_tap', key: 'enter' }]), /deadline/);
   assert.deepEqual(hostHelperFailureCause(executor.failed), { phase: 'native_permit_begin', reason: 'deadline' });

@@ -19,6 +19,7 @@ import { ActionObserver } from '../lib/broker/observe.mjs';
 import { McpSession } from '../lib/mcp/server.js';
 import { isPreAdmissionRefusal, requireNativeActions } from '../lib/mcp/capabilities.js';
 import { validateActionParameters } from '../tools/index.js';
+import { virtualTime } from './support/virtual-time.mjs';
 
 const run = promisify(execFile);
 const SECRET = 'fixture-s3cret-value';
@@ -122,15 +123,20 @@ test('command provider never reads stderr, even when a tool floods it', async ()
   });
 });
 
-test('command provider kills a command that outlives its timeout', async t => {
+test('command provider kills a command that outlives its timeout', { timeout: 60000 }, async t => {
   const dir = await directory(t);
   const pidFile = path.join(dir, 'pid');
+  // The command is real. No time passes until it runs.
+  const clock = virtualTime(t, { held: true });
   const started = performance.now();
-  await assert.rejects(resolveSecret(command(
+  const timedOut = assert.rejects(resolveSecret(command(
     `require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000)`,
     { timeoutMs: 1000 })), reason('timeout'));
+  let pid;
+  while (!(pid = Number(await fs.readFile(pidFile, 'utf8').catch(() => '')))) await delay(5);
+  await clock.advance(1000);
+  await timedOut;
   assert.ok(performance.now() - started < 4000);
-  const pid = Number(await fs.readFile(pidFile, 'utf8'));
   for (let attempt = 0; attempt < 50; attempt++) {
     try { process.kill(pid, 0); } catch (error) { assert.equal(error.code, 'ESRCH'); return; }
     await delay(20);

@@ -6,6 +6,7 @@ import test from 'node:test';
 import { createNativeExecutor } from '../index.js';
 import { nativeCapabilities, isPreAdmissionRefusal, preAdmissionRefusal } from '../lib/mcp/capabilities.js';
 import { nativeFactory } from '../lib/broker/server.mjs';
+import { virtualTime } from './support/virtual-time.mjs';
 
 const source = `
 const fs = require('node:fs');
@@ -366,9 +367,14 @@ test('native release cancellation after acknowledgement retires child and refuse
   assert.notEqual(executor.child.signalCode, null);
 });
 
-test('native release exit deadline retires a child that acknowledged but remained alive', async (t) => {
+test('native release exit deadline retires a child that acknowledged but remained alive', { timeout: 60000 }, async (t) => {
   const { executor } = await fixture(t, 'ack-stall');
-  await assert.rejects(executor.release({ timeoutMs: 50 }), /exit unconfirmed/);
+  // The child is real. No time passes until it has acknowledged the shutdown.
+  const clock = virtualTime(t, { held: true });
+  const released = assert.rejects(executor.release({ timeoutMs: 50 }), /exit unconfirmed/);
+  await new Promise((resolve) => executor.child.stdout.once('data', resolve));
+  await clock.advance(50);
+  await released;
   await executor.closed;
   assert.equal(executor.shutdownAcknowledged, true);
   assert.notEqual(executor.child.signalCode, null);

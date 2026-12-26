@@ -17,6 +17,7 @@ import { createRelay, attachMux, classifyBridgeExit, queryRelayHealth, sshArgume
 import { BrokerExecutor } from '../lib/broker/client.mjs';
 import { McpSession } from '../lib/mcp/server.js';
 import { readFrames, writeFrame } from '../lib/broker/protocol.mjs';
+import { virtualTime } from './support/virtual-time.mjs';
 
 const run = promisify(execFile);
 const cliPath = fileURLToPath(new URL('../bin/fruitctl.mjs', import.meta.url));
@@ -32,7 +33,7 @@ async function waitUntil(predicate, message, timeoutMs = 2000) {
   const deadline = performance.now() + timeoutMs;
   while (!predicate()) {
     if (performance.now() >= deadline) assert.fail(message);
-    await delay(2);
+    await new Promise(resolve => setTimeout(resolve, 2));
   }
 }
 
@@ -73,7 +74,7 @@ async function supervisedRelay(t, options = {}) {
   const children = [];
   const logs = [];
   const relay = await createRelay({ socketPath, bridge: 'operator@darwin-bridge', reconnect: true,
-    backoff: { initialMs: 300, maxMs: 600 }, random: () => 0.5, log: line => logs.push(line),
+    backoff: { initialMs: 300, maxMs: 600 }, random: () => 0.5, now: () => performance.now(), log: line => logs.push(line),
     spawnSSH: args => { const child = sshChild(options.child); child.args = args; children.push(child); return child; },
     ...options.relay });
   t.after(async () => {
@@ -89,6 +90,7 @@ const openExecutor = (socketPath, connectTimeoutMs = 5000) =>
 
 test('an unreachable bridge gives clients a typed error, keeps the socket, and reconnects with backoff', async t => {
   const { relay, socketPath, children, logs } = await supervisedRelay(t);
+  virtualTime(t);
   assert.equal(relay.health().state, 'connecting');
 
   const first = openExecutor(socketPath);
@@ -245,6 +247,7 @@ test('a probed attach reading a slow large frame is not idle', async t => {
 
 test('losing an answered link fails in-flight work as uncertain and never replays it', async t => {
   const { relay, socketPath, children } = await supervisedRelay(t);
+  const clock = virtualTime(t);
   const executor = openExecutor(socketPath);
   await waitUntil(() => children[0].packets.length === 1, 'open forwarded');
   children[0].reply(children[0].packets[0].channel, { v: 1, kind: 'opened', clientId: 'fixture' });
@@ -263,12 +266,13 @@ test('losing an answered link fails in-flight work as uncertain and never replay
   await waitUntil(() => children.length === 2, 'successor spawned');
   children[1].hello();
   await waitUntil(() => relay.health().state === 'up', 'successor up');
-  await delay(20);
+  await clock.sleep(20);
   assert.deepEqual(children[1].packets, [], 'the uncertain click is not replayed');
 });
 
 test('a bridge loss reaches the agent as a typed MCP code; a later call reconnects once without replay', async t => {
   const { relay, socketPath, children } = await supervisedRelay(t);
+  virtualTime(t);
   const executor = openExecutor(socketPath);
   await waitUntil(() => children[0].packets.length === 1, 'open forwarded');
   children[0].reply(children[0].packets[0].channel, { v: 1, kind: 'opened', clientId: 'fixture' });

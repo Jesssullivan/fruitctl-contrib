@@ -9,8 +9,11 @@ import { BrokerExecutor } from '../lib/broker/client.mjs';
 import { createBroker } from '../lib/broker/server.mjs';
 import { readFrames, writeFrame } from '../lib/broker/protocol.mjs';
 import { createNativeExecutor } from '../lib/mcp/native.js';
+import { virtualTime } from './support/virtual-time.mjs';
 
-const ownedLinux = { skip: process.platform !== 'linux' && 'Owned-child identity proof uses Linux /proc' };
+// The held clock below never ends a wait, so a hang ends at this runner timeout.
+const ownedLinux = { timeout: 120000,
+  skip: process.platform !== 'linux' && 'Owned-child identity proof uses Linux /proc' };
 
 // This owned Node process exercises NDJSON acknowledgement and actual exit.
 // It consumes a synthetic credential pipe and never opens VNC or a GUI.
@@ -45,10 +48,13 @@ async function main() {
 main().catch(() => process.exit(70));
 `;
 
+// What a real child does takes real time, also while a test holds the clock.
+const realNow = performance.now.bind(performance);
+
 async function waitUntil(predicate, message, timeoutMs = 1500) {
-  const deadline = performance.now() + timeoutMs;
+  const deadline = realNow() + timeoutMs;
   while (!await predicate()) {
-    if (performance.now() >= deadline) assert.fail(message);
+    if (realNow() >= deadline) assert.fail(message);
     await delay(5);
   }
 }
@@ -101,7 +107,7 @@ async function ownedBroker(t, mode, { holdMs = 0, failReleaseAfterAck = false } 
           if (actions[0].action === 'hold') {
             // Deliberately ignores cancellation to prove the queue wait itself
             // cannot extend an explicit release deadline or admit queued input.
-            await delay(holdMs);
+            await new Promise(resolve => setTimeout(resolve, holdMs));
             return [{ result: { detail: 'synthetic held request finished' } }];
           }
           return native.execute(actions, options);
@@ -161,6 +167,8 @@ async function ownedBroker(t, mode, { holdMs = 0, failReleaseAfterAck = false } 
 for (const trigger of ['abort', 'deadline', 'wire-cancel']) {
   test(`explicit release ${trigger} reaches owned cleanup promptly and stays unconfirmed after observed exit`, ownedLinux, async t => {
     const owned = await ownedBroker(t, 'slow-exit');
+    // The child is real. No time passes until it has acknowledged the shutdown.
+    const clock = virtualTime(t, { held: true });
     const controller = new AbortController();
     const startedAt = performance.now();
     const releasing = owned.a.release({ signal: controller.signal, timeoutMs: trigger === 'deadline' ? 100 : 1000 });
@@ -176,6 +184,7 @@ for (const trigger of ['abort', 'deadline', 'wire-cancel']) {
       const [id] = owned.a.pending.keys();
       writeFrame(owned.a.socket, { v: 1, kind: 'cancel', id });
     }
+    if (trigger === 'deadline') await clock.advance(100);
     await rejected;
     const terminalMs = performance.now() - (trigger === 'deadline' ? startedAt : cancelledAt);
     assert.ok(terminalMs < 300, 'release must not wait for the fresh native default budget');
@@ -202,6 +211,7 @@ for (const trigger of ['abort', 'deadline', 'wire-cancel']) {
 
 test('executor-originated release failure aborts its shared retirement before the outer deadline', ownedLinux, async t => {
   const owned = await ownedBroker(t, 'slow-exit', { failReleaseAfterAck: true });
+  virtualTime(t, { held: true });
   const startedAt = performance.now();
   await assert.rejects(owned.a.release({ timeoutMs: 1000 }), /unconfirmed/);
   const terminalMs = performance.now() - startedAt;
@@ -231,13 +241,16 @@ test('executor-originated release failure aborts its shared retirement before th
 
 test('explicit release deadline includes an uncooperative active queue and revokes queued input', ownedLinux, async t => {
   const owned = await ownedBroker(t, 'slow-exit', { holdMs: 200 });
+  const clock = virtualTime(t, { held: true });
   const active = owned.a.execute([{ action: 'hold' }]);
   const activeRejected = assert.rejects(active, /unconfirmed/);
   const queued = owned.a.execute([{ action: 'key_tap', key: 'tab' }]);
   const queuedRejected = assert.rejects(queued, /revoked|released|unconfirmed/);
   await waitUntil(() => owned.lane.waiting === 2 && owned.dispatched.includes('hold'), 'owned hold did not enter the queue');
   const startedAt = performance.now();
-  await assert.rejects(owned.a.release({ timeoutMs: 60 }), /unconfirmed/);
+  const releasing = assert.rejects(owned.a.release({ timeoutMs: 60 }), /unconfirmed/);
+  await clock.advance(60);
+  await releasing;
   assert.ok(performance.now() - startedAt < 180, 'queue drain must consume the same release budget');
   await activeRejected;
   await queuedRejected;
@@ -254,6 +267,7 @@ test('explicit release deadline includes an uncooperative active queue and revok
 
 test('confirmed explicit release waits for acknowledgement and actual owned exit before a successor', ownedLinux, async t => {
   const owned = await ownedBroker(t, 'normal');
+  virtualTime(t, { held: true });
   await owned.a.release({ timeoutMs: 1000 });
   await assert.rejects(fs.stat(`/proc/${owned.pid}`), { code: 'ENOENT' });
   assert.equal(owned.natives[0].shutdownAcknowledged, true);
@@ -271,11 +285,14 @@ test('confirmed explicit release waits for acknowledgement and actual owned exit
 
 test('a second release caller can shorten an existing owned retirement budget', ownedLinux, async t => {
   const owned = await ownedBroker(t, 'slow-exit');
+  const clock = virtualTime(t, { held: true });
   const original = owned.a.release({ timeoutMs: 1000 });
   const originalRejected = assert.rejects(original, /unconfirmed/);
   await waitUntil(async () => (await owned.events()).some(event => event.event === 'shutdown-ack'), 'first release did not acknowledge shutdown');
   const startedAt = performance.now();
-  await assert.rejects(owned.lane.release(owned.lane.owner, { timeoutMs: 40 }), /unconfirmed/);
+  const shorter = assert.rejects(owned.lane.release(owned.lane.owner, { timeoutMs: 40 }), /unconfirmed/);
+  await clock.advance(40);
+  await shorter;
   await originalRejected;
   assert.ok(performance.now() - startedAt < 160, 'a reused release promise cannot discard the second caller deadline');
   assert.equal(owned.releaseOptions.length, 1, 'retirement is never replayed for the second caller');
@@ -299,6 +316,8 @@ test('client release shares one deadline between delayed opening and RPC and emi
   });
   await new Promise(resolve => server.listen(owned.socketPath, resolve));
   await fs.chmod(owned.socketPath, 0o600);
+  // Both ends of the socket are in this process, so the clock can run by itself.
+  virtualTime(t);
   const client = new BrokerExecutor({ socketPath: owned.socketPath, target: 'desktop' });
   t.after(async () => { await client.close(); for (const socket of sockets) socket.destroy(); await new Promise(resolve => server.close(resolve)); });
   const startedAt = performance.now();
