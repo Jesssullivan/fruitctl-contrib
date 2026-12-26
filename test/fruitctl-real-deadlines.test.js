@@ -19,9 +19,12 @@ const LIMIT = { timeout: 120000 };
  * the product, whatever came of it, and is made again. The upper bound of any
  * other try grows by what it lost. `work` may call `begin` after its setup,
  * so that only what follows is measured. It may return a longer time, which
- * includes the start of the period for certain, for the lower bound. */
-async function inRealTime({ atLeast, below, mayLose }, work) {
-  for (;;) {
+ * includes the start of the period for certain, for the lower bound.
+ *
+ * Without its deadline the product may never end `work`. The sampler must not
+ * outlive the runner limit then, nor may another try begin. */
+async function inRealTime(t, { atLeast, below, mayLose }, work) {
+  while (!t.signal.aborted) {
     let started, last, lost, longest, failure;
     const begin = () => { started = last = performance.now(); lost = 0; };
     const sample = () => {
@@ -31,6 +34,7 @@ async function inRealTime({ atLeast, below, mayLose }, work) {
     };
     begin();
     const sampler = setInterval(sample, TICK_MS);
+    t.signal.addEventListener('abort', () => clearInterval(sampler), { once: true });
     try { longest = await work(begin); }
     catch (error) { failure = error; }
     finally { clearInterval(sampler); }
@@ -46,9 +50,9 @@ async function inRealTime({ atLeast, below, mayLose }, work) {
 
 const never = () => new Promise(() => {});
 
-test('a failed operation gives an unanswered release half its own budget in real time', LIMIT, () =>
+test('a failed operation gives an unanswered release half its own budget in real time', LIMIT, t =>
   // The work gets 100 ms too. A try that loses them never reaches the release.
-  inRealTime({ atLeast: 100, below: 200, mayLose: 50 }, async () => {
+  inRealTime(t, { atLeast: 100, below: 200, mayLose: 50 }, async () => {
     const lane = new TargetLane({}, async () => ({
       async execute() { throw new Error('Synthetic uncertain operation'); },
       release: never, async close() {},
@@ -59,15 +63,15 @@ test('a failed operation gives an unanswered release half its own budget in real
       error => error.code === 'release_unconfirmed');
   }));
 
-test('lane close stops waiting for a stalled tail at its deadline in real time', LIMIT, () =>
-  inRealTime({ atLeast: 200, below: 400, mayLose: 200 }, async () => {
+test('lane close stops waiting for a stalled tail at its deadline in real time', LIMIT, t =>
+  inRealTime(t, { atLeast: 200, below: 400, mayLose: 200 }, async () => {
     const lane = new TargetLane({});
     lane.tail = never();
     await assert.rejects(lane.close({ timeoutMs: 200 }), error => error.code === 'release_unconfirmed');
   }));
 
-test('the Host activity ends after its idle period in real time', LIMIT, () =>
-  inRealTime({ atLeast: 200, below: 400, mayLose: 200 }, async begin => {
+test('the Host activity ends after its idle period in real time', LIMIT, t =>
+  inRealTime(t, { atLeast: 200, below: 400, mayLose: 200 }, async begin => {
     let capturedAt, released;
     const ended = new Promise(resolve => { released = resolve; });
     const hosts = hostSequence({ capabilities: ['capture_scope'], alter(request, response) {
