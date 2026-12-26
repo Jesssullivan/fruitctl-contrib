@@ -132,6 +132,7 @@ test('backoff resets only after a link stays up stableMs, not on hello', async t
   let clock = 0;
   const { relay, children, logs } = await supervisedRelay(t, { relay: { now: () => clock,
     backoff: { initialMs: 10, maxMs: 1000, stableMs: 1000 } } });
+  virtualTime(t);
   const flap = async (index, upMs) => {
     children[index].hello();
     await waitUntil(() => relay.health().state === 'up', `link ${index} up`);
@@ -175,6 +176,7 @@ test('a link whose attach stops answering the probe is retired as unresponsive',
   let clock = 0;
   const { relay, socketPath, children } = await supervisedRelay(t, { relay: { now: () => clock,
     backoff: { initialMs: 10, maxMs: 20, probeMs: 10, silenceMs: 60 } } });
+  virtualTime(t);
   const executor = openExecutor(socketPath);
   await waitUntil(() => children[0].packets.some(frame => frame.channel === '' && frame.packet.kind === 'probe'),
     'the relay probes the remote attach');
@@ -334,13 +336,14 @@ test('broker_unavailable is reserved for a connection that never opened', async 
 
 test('a lost child that does not drain blocks any successor and exits unconfirmed', async t => {
   const { relay, socketPath, children } = await supervisedRelay(t, { child: { honourSignals: false } });
+  const clock = virtualTime(t);
   const executor = openExecutor(socketPath);
   await waitUntil(() => children[0].packets.length === 1, 'open forwarded');
   children[0].stdout.end();
   await assert.rejects(relay.failure, error => error.code === 'release_unconfirmed' && error.exitCode === 3);
   assert.deepEqual(children[0].signals.slice(0, 2), ['SIGTERM', 'SIGKILL']);
   await assert.rejects(executor.opened, error => error.code === 'bridge_unconfirmed');
-  await delay(200);
+  await clock.sleep(200);
   assert.equal(children.length, 1, 'no second SSH child while the first may still be alive');
 });
 

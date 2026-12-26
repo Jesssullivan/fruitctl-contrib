@@ -197,6 +197,7 @@ test('regression: a local timeout or cancel resets labels and late frames cannot
   });
   await client.opened;
   assert.deepEqual(client.presentation, present);
+  virtualTime(t);
 
   await assert.rejects(client.execute([{ action: 'wait' }], { timeoutMs: 50 }), /deadline/);
   assert.deepEqual(client.presentation, { route: 'unknown', indicator: 'unknown' });
