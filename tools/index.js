@@ -15,12 +15,27 @@
 
 import { z } from 'zod';
 
+// A schema never sees a field named __proto__: the SDK parses every call through
+// a zod record, which skips it, and a passthrough object takes its value as the
+// prototype. nameProtoField renames it first, so it is refused by name too.
+const PROTO_STAND_IN = 'field named __proto__';
+const ownProto = value => value !== null && typeof value === 'object' && Object.hasOwn(value, '__proto__');
+const renameProto = value => ownProto(value) ? Object.fromEntries(Object.entries(value)
+  .map(([name, field]) => [name === '__proto__' ? PROTO_STAND_IN : name, field])) : value;
+
+/** Tool arguments with a __proto__ field renamed, at the top level and inside
+ * the computer tool's action object. Strict schemas name it anywhere deeper. */
+export function nameProtoField(input) {
+  const named = renameProto(input);
+  return ownProto(named?.action) ? { ...named, action: renameProto(named.action) } : named;
+}
+
 // By default zod drops a field the schema does not have. A mouse_click sent
 // with `clicks: 2` posted one click, the field never opened and the text after
 // it ran as key commands (TIN-5385). These refuse an unknown field or
 // action by name. The MCP server applies them before a call reaches a session,
 // and the SDK appends the path, for example `at actions[2]`.
-const quoted = names => names.map(name => JSON.stringify(name)).join(', ');
+const quoted = names => names.map(name => JSON.stringify(name === PROTO_STAND_IN ? '__proto__' : name)).join(', ');
 export const unknownField = names => `Nothing was sent. Unknown field ${quoted(names)}`;
 export const strictInput = shape => z.strictObject(shape, { error: issue => issue.code === 'unrecognized_keys'
   ? unknownField(issue.keys) : undefined });

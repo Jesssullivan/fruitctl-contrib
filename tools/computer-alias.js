@@ -147,13 +147,18 @@ function secondsToMs(value, action, { min = 50 } = {}) {
 // native `modifiers`, which the controller holds around the click and releases
 // in the same call (#101). They shipped with hold_key in that input-parity
 // controller; an older controller ignores the field and would click unmodified,
-// so a modifier click also requires hold_key to be advertised. Only a single
-// click carries modifiers natively: double/triple clicks and scrolls with
-// modifiers are refused rather than emulated.
+// so a modifier click also requires hold_key to be advertised. Double/triple
+// clicks, scrolls and moves with modifiers are refused rather than emulated.
 const MODIFIER_KEYS = new Set(['shift', 'rshift', 'ctrl', 'rctrl', 'alt', 'ralt', 'cmd', 'rcmd']);
 export const MODIFIER_CLICK_REQUIRES = 'hold_key';
+// A drag holds Shift only, and only on the Host input route (#180). The Host
+// presses it before the button, lifts it after and lifts it first on a stop.
+// Only that route advertises activate_app. An older raw controller ignores the
+// field and would drag unmodified.
+const DRAG_MODIFIER_KEYS = new Set(['shift', 'rshift']);
+export const MODIFIER_DRAG_REQUIRES = 'activate_app';
 
-function clickModifiers(value, action) {
+function namedModifiers(value, action) {
   const keys = chordKeys(text(value, action, 'text (modifiers)'), action);
   if (!keys.every(key => MODIFIER_KEYS.has(key))) {
     throw invalid(action, `modifiers must be shift, ctrl, alt or cmd keys, not ${value}`);
@@ -164,9 +169,22 @@ function clickModifiers(value, action) {
 
 function withoutModifiers(steps, modifiers, action) {
   if (modifiers === undefined || modifiers === '') return steps;
-  const error = unsupported(`${action} with modifiers`, 'modifiers apply only to a single left, right or middle click');
+  throw modifierRefusal(action, 'text holds modifiers only for a single left, right or middle click, ' +
+    'and shift for left_click_drag');
+}
+
+function modifierRefusal(action, message) {
+  const error = unsupported(`${action} with modifiers`, `Nothing was sent. ${message}`);
   error.action = action;
-  throw error;
+  return error;
+}
+
+function dragModifiers(value, action) {
+  const keys = namedModifiers(value, action);
+  if (!keys.every(key => DRAG_MODIFIER_KEYS.has(key))) {
+    throw modifierRefusal(action, `A drag holds only shift, not ${value}`);
+  }
+  return keys;
 }
 
 // ── Anthropic computer tool ──────────────────────────────────────────────────
@@ -179,16 +197,18 @@ function anthropicSteps(input) {
     case 'left_click': case 'right_click': case 'middle_click': {
       const click = { action: 'mouse_click', ...at(), button: action.split('_')[0] };
       if (input.text === undefined || input.text === '') return [click];
-      return [{ ...click, modifiers: clickModifiers(input.text, action) }];
+      return [{ ...click, modifiers: namedModifiers(input.text, action) }];
     }
     case 'double_click': return withoutModifiers([{ action: 'mouse_double_click', ...at() }], input.text, action);
     case 'triple_click': return withoutModifiers([{ action: 'triple_click', ...at() }], input.text, action);
-    case 'mouse_move': return [{ action: 'mouse_move', ...at() }];
+    case 'mouse_move': return withoutModifiers([{ action: 'mouse_move', ...at() }], input.text, action);
     case 'left_click_drag': {
       if (input.start_coordinate === undefined) throw invalid(action, 'start_coordinate is required');
       const from = point(input.start_coordinate, action, 'start_coordinate');
       const to = at();
-      return [{ action: 'mouse_drag', x: from.x, y: from.y, toX: to.x, toY: to.y }];
+      const drag = { action: 'mouse_drag', x: from.x, y: from.y, toX: to.x, toY: to.y };
+      if (input.text === undefined || input.text === '') return [drag];
+      return [{ ...drag, modifiers: dragModifiers(input.text, action) }];
     }
     case 'left_mouse_down': case 'left_mouse_up':
       // D27: a mouse hold lives within one batch and is force-released at its
@@ -249,6 +269,8 @@ const OPENAI_FIELDS = new Map(Object.entries({
 }));
 // OpenAI also publishes `keys` on these actions: keys held during the action.
 const OPENAI_HELD_KEYS = new Set(['click', 'double_click', 'move', 'drag', 'scroll']);
+const MODIFIER_ACTIONS = 'For a click with modifiers use left_click, right_click or middle_click with text, ' +
+  'and for a drag with shift use left_click_drag with text';
 
 function onlyFields(input, fields, action, at) {
   const unknown = Object.keys(input).filter(name => !fields.includes(name));
@@ -264,8 +286,7 @@ function checkOpenaiFields(input) {
   const held = OPENAI_HELD_KEYS.has(action);
   onlyFields(input, ['type', ...fields, ...(noKeys || held ? ['keys'] : [])], action, 'action');
   if (held && input.keys !== undefined && !noKeys) {
-    const error = unsupported(`${action} with keys`,
-      'Nothing was sent. For a click with modifiers use left_click, right_click or middle_click with text');
+    const error = unsupported(`${action} with keys`, `Nothing was sent. ${MODIFIER_ACTIONS}`);
     error.action = action;
     throw error;
   }
@@ -372,9 +393,14 @@ export function translateComputerAction(input) {
   let plan;
   if (typeof raw === 'string') {
     plan = { shape: 'anthropic', action: raw, steps: anthropicSteps(input) };
-    // A refusal names what the caller asked for, including click modifiers.
+    // A refusal names what the caller asked for, including modifiers.
     if (plan.steps.some(step => step.modifiers)) plan.label = `${raw} with modifiers`;
   } else if (raw && typeof raw === 'object' && !Array.isArray(raw) && typeof raw.type === 'string') {
+    // `text` belongs to the Anthropic shape. An OpenAI action never reads it.
+    if (input.text !== undefined && input.text !== '') {
+      throw invalid(raw.type, 'Nothing was sent. Field "text" beside an OpenAI action object is not used. ' +
+        `Typed text goes inside it. ${MODIFIER_ACTIONS}`);
+    }
     plan = { shape: 'openai', action: raw.type, steps: openaiSteps(raw) };
     if (raw.type === 'drag' && plan.steps.length > 1) plan.label = 'drag with a multi-point path';
   } else {
@@ -386,7 +412,8 @@ export function translateComputerAction(input) {
 }
 
 // Advertised methods one translated step needs.
-const requiredMethods = step => step.modifiers ? [step.action, MODIFIER_CLICK_REQUIRES] : [step.action];
+const requiredMethods = step => step.modifiers
+  ? [step.action, step.action === 'mouse_drag' ? MODIFIER_DRAG_REQUIRES : MODIFIER_CLICK_REQUIRES] : [step.action];
 
 /** Fruitctl methods a plan needs that are not in the shipped baseline. */
 export function extendedActions(plan) {
@@ -402,7 +429,9 @@ export function admitComputerPlan(plan, capabilities) {
     ? new Set(capabilities.actions) : BASELINE_ACTIONS;
   const missing = [...new Set(plan.steps.flatMap(requiredMethods).filter(action => !supported.has(action)))];
   if (missing.length) {
-    const error = unsupported(plan.label ?? plan.action, `backend does not advertise ${missing.join(', ')}`);
+    const drag = missing.includes(MODIFIER_DRAG_REQUIRES)
+      ? '. Nothing was sent. Only the Host input route holds shift for a drag' : '';
+    const error = unsupported(plan.label ?? plan.action, `backend does not advertise ${missing.join(', ')}${drag}`);
     error.action = plan.action;
     error.missing = missing;
     throw error;
@@ -421,7 +450,7 @@ export function computerTool() {
       'Coordinates use the current scaled display space returned by screenshot.',
       '',
       `Anthropic: action is a name (${ANTHROPIC_ACTIONS.join(', ')}) with`,
-      '  coordinate [x,y], start_coordinate, text (keys, typed text or click modifiers),',
+      '  coordinate [x,y], start_coordinate, text (keys, typed text, click modifiers or shift for a drag),',
       '  scroll_direction, scroll_amount, duration (seconds) or region [x0,y0,x1,y1].',
       `OpenAI: action is an object {type: ${OPENAI_ACTIONS.join('|')}, ...}, e.g.`,
       '  {type:"click",button,x,y}, {type:"drag",path:[{x,y},...]}, {type:"keypress",keys:[...]},',
@@ -439,7 +468,8 @@ export function computerTool() {
       ]).describe('Anthropic action name, or OpenAI computer_call action object'),
       coordinate: z.array(z.number()).optional().describe('Anthropic [x, y] in the current scaled display'),
       start_coordinate: z.array(z.number()).optional().describe('Anthropic left_click_drag start [x, y]'),
-      text: z.string().optional().describe('Keys (xdotool syntax), typed text, or single-click modifiers'),
+      text: z.string().optional()
+        .describe('Keys (xdotool syntax), typed text, single-click modifiers, or shift for left_click_drag'),
       scroll_direction: z.string().optional().describe('Anthropic scroll direction: up, down, left or right'),
       scroll_amount: z.number().optional().describe('Anthropic scroll ticks (1-20, default 3)'),
       duration: z.number().optional().describe('Seconds for wait or hold_key (0.05-10)'),

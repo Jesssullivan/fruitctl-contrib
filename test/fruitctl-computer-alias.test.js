@@ -537,3 +537,78 @@ test('the computer tool passes app and window through to the batch', async t => 
     [{ action: 'mouse_click', x: 1, y: 2, button: 'left' }],
   ]);
 });
+
+// Issue 216: `text` is a known field, so the strict schema lets it through. An
+// action that cannot hold the modifier dropped it, sent the plain input and
+// answered OK.
+const DRAG = { action: 'left_click_drag', start_coordinate: [1, 2], coordinate: [3, 4] };
+const PLAIN_DRAG = { action: 'mouse_drag', x: 1, y: 2, toX: 3, toY: 4 };
+
+test('a drag with Shift asks the Host to hold it, and no other modifier passes', async t => {
+  for (const [text, modifiers] of [['shift', ['shift']], ['Shift_R', ['rshift']], ['shift+Shift_R', ['shift', 'rshift']]]) {
+    const plan = translateComputerAction({ ...DRAG, text });
+    assert.deepEqual(plan.steps, [{ ...PLAIN_DRAG, modifiers }]);
+    assert.equal(plan.label, 'left_click_drag with modifiers');
+    validateActionParameters(plan.steps[0]);
+  }
+  assert.deepEqual(steps({ ...DRAG, text: 'shift', app: 'com.example.app', window: 'Main' }),
+    [{ ...PLAIN_DRAG, modifiers: ['shift'], app: 'com.example.app', window: 'Main' }]);
+  // An empty text asks for nothing, as on a click.
+  assert.deepEqual(steps({ ...DRAG, text: '' }), [PLAIN_DRAG]);
+
+  // Only the Host input route advertises activate_app, and only it holds a key for a drag.
+  const executor = fakeExecutor({ presentation: HOST_PRESENT, capabilities: known('activate_app') });
+  const { computer } = await connect(t, executor);
+  for (const [text, code] of [['ctrl', 'unsupported_action'], ['cmd+shift', 'unsupported_action'],
+    ['alt', 'unsupported_action'], ['shift+a', 'invalid_arguments'], ['shift+shift', 'invalid_arguments']]) {
+    const refused = await computer({ ...DRAG, text });
+    assert.equal(refused.isError, true, text);
+    assert.equal(refused.structuredContent.code, code, text);
+    assert.match(refused.content[0].text, /left_click_drag/);
+  }
+  assert.deepEqual(executor.batches, []);
+  assert.notEqual((await computer({ ...DRAG, text: 'shift' })).isError, true);
+  assert.deepEqual(executor.batches, [[{ ...PLAIN_DRAG, modifiers: ['shift'] }]]);
+});
+
+test('a drag with Shift is refused with nothing sent where no Host input route is advertised', async t => {
+  // A raw route, a controller that holds click modifiers, and an older backend with no metadata.
+  for (const capabilities of [known(), known('hold_key'), nativeCapabilities()]) {
+    const executor = fakeExecutor({ capabilities });
+    const { computer } = await connect(t, executor);
+    const refused = await computer({ ...DRAG, text: 'shift' });
+    assert.equal(refused.isError, true);
+    assert.equal(refused.structuredContent.code, 'unsupported_action');
+    assert.match(refused.content[0].text, /left_click_drag with modifiers.*Nothing was sent.*Host input route/);
+    assert.deepEqual(executor.batches, []);
+    assert.notEqual((await computer(DRAG)).isError, true);
+    assert.deepEqual(executor.batches, [[PLAIN_DRAG]]);
+  }
+});
+
+test('a move with text, and text beside an OpenAI action object, are refused by name with nothing sent', async t => {
+  const executor = fakeExecutor({ presentation: HOST_PRESENT, capabilities: known('hold_key', 'activate_app') });
+  const { computer } = await connect(t, executor);
+  const move = { action: 'mouse_move', coordinate: [5, 6] };
+  const moved = await computer({ ...move, text: 'shift' });
+  assert.equal(moved.isError, true);
+  assert.equal(moved.structuredContent.code, 'unsupported_action');
+  assert.match(moved.content[0].text, /mouse_move with modifiers.*Nothing was sent.*text/);
+  const at = { x: 1, y: 2 };
+  const objects = [{ type: 'click', ...at }, { type: 'double_click', ...at }, { type: 'move', ...at },
+    { type: 'drag', path: [at, { x: 3, y: 4 }] }, { type: 'scroll', ...at, scroll_y: 100 },
+    { type: 'keypress', keys: ['A'] }, { type: 'type', text: 'a' }, { type: 'screenshot' }, { type: 'wait' }];
+  for (const action of objects) {
+    const refused = await computer({ action, text: 'shift' });
+    assert.equal(refused.isError, true, action.type);
+    assert.equal(refused.structuredContent.code, 'invalid_arguments', action.type);
+    assert.equal(refused.structuredContent.alias.action, action.type);
+    assert.match(refused.content[0].text, /Nothing was sent.*"text" beside an OpenAI action object/);
+  }
+  assert.deepEqual(executor.batches, []);
+  // An empty text asks for nothing, so both calls still run.
+  for (const input of [move, ...objects.map(action => ({ action }))]) {
+    assert.notEqual((await computer({ ...input, text: '' })).isError, true, JSON.stringify(input));
+  }
+  assert.equal(executor.batches.length, 1 + objects.length);
+});
