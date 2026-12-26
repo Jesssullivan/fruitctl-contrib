@@ -4,7 +4,9 @@
 // `setTimeout`. This moves both together, one virtual millisecond at a time,
 // and only when the work of the last millisecond is done. A slow host makes
 // such a test slow. It cannot reorder it.
-import { beforeEach } from 'node:test';
+import { ChildProcess } from 'node:child_process';
+import { afterEach, beforeEach } from 'node:test';
+import { setTimeout as realDelay } from 'node:timers/promises';
 import { Inflate } from 'node:zlib';
 
 // Turns of the event loop before each millisecond. Streams, promises and
@@ -24,8 +26,13 @@ let running;
  *
  * The clock does not see a child process, which takes real time. For a test
  * with one, `held: true` makes it stand still and move only in `advance(ms)`,
- * so the test can first see what the child did and then let time pass. */
-export function virtualTime(t, { limitMs = 60000, held = false } = {}) {
+ * so the test can first see what the child did and then let time pass. Such a
+ * test needs a `timeout` of the runner, which ends a hang.
+ *
+ * The end of a test must come too. Its cleanup gets a clock that runs. The
+ * file ends `openMs` real milliseconds later if the cleanup still waits, or if
+ * a stuck test left something open. */
+export function virtualTime(t, { limitMs = 60000, held = false, inHook = false, openMs = 60000 } = {}) {
   if (running?.read === performance.now) return running.clock;
   const startMs = Math.ceil(performance.now());
   let now = startMs, jumped = 0;
@@ -54,17 +61,37 @@ export function virtualTime(t, { limitMs = 60000, held = false } = {}) {
     now += 1; jumped = 0;
     t.mock.timers.tick(passed);
   };
-  if (!held) {
-    void (async () => {
+  let stopped = true;
+  const run = async (limit, pause) => {
+    stopped = false;
+    try {
       for (;;) {
         await settle();
         // The runner restores the mocks when the test and its hooks are done.
         if (performance.now !== installed) return;
-        if (now - startMs >= limitMs) throw new Error(`The test still waits after ${limitMs} ms of virtual time`);
+        if (now - startMs >= limit) throw new Error(`The test still waits after ${limit} ms of virtual time`);
         step();
+        await pause?.();
       }
-    })();
-  }
+    } catch (error) {
+      stopped = true;
+      // The runner ends a test for an error from its body. An error from a hook
+      // or from the cleanup it only notes, and the test would wait for ever.
+      if (inHook || t.passed || t.error) endFile(t, error?.stack ?? error);
+      throw error;
+    }
+  };
+  if (!held) void run(limitMs);
+  // The body is over and the cleanup begins.
+  const cleanUp = () => {
+    // A real child that the cleanup waits for gets ten times its time.
+    if (stopped) void run(Infinity, held ? () => realDelay(10) : undefined);
+    // The signal is aborted here only if the runner gave up on a stuck body.
+    const stuck = t.signal.aborted;
+    void realDelay(openMs, undefined, { ref: false }).then(() => {
+      if (stuck || performance.now === installed) endFile(t, `The file is still open ${openMs} ms after the body of the test`);
+    });
+  };
   const clock = {
     now: read,
     jump(ms) { now += ms; jumped += ms; },
@@ -79,12 +106,23 @@ export function virtualTime(t, { limitMs = 60000, held = false } = {}) {
       if (signal?.aborted) abort();
     }),
   };
-  running = { read: installed, clock };
+  running = { t, read: installed, clock, cleanUp };
   return clock;
 }
 
+// This hook runs before the ones that the test itself registers with `t.after`.
+afterEach(t => { if (running?.t === t) running.cleanUp(); });
+
+function endFile(t, reason) {
+  process.stderr.write(`${t.filePath} ends here at the test "${t.fullName}". ${reason}\n`);
+  // No cleanup comes after this. A real child must not outlive its test file.
+  for (const handle of process._getActiveHandles()) if (handle instanceof ChildProcess) handle.kill('SIGKILL');
+  process.exit(1);
+}
+
 /** Give every test of `file` a clock that runs by itself. The hook names its
- * file, since `--test-isolation=none` shares one root between files. */
-export function virtualTimeInFile(file) {
-  beforeEach(t => { if (t.filePath === file) virtualTime(t); });
+ * file, since `--test-isolation=none` shares one root between files. A test
+ * that is stuck at `limitMs` ends the file. */
+export function virtualTimeInFile(file, { limitMs } = {}) {
+  beforeEach(t => { if (t.filePath === file) virtualTime(t, { limitMs, inHook: true }); });
 }

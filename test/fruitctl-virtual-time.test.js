@@ -57,18 +57,89 @@ test('the clock waits for file requests and for an image on a worker thread', as
   assert.ok(clock.now() - started <= 5, `${clock.now() - started} ms passed`);
 });
 
-test('a test that waits for what never comes fails at the limit', async () => {
-  const module = new URL('./support/virtual-time.mjs', import.meta.url).href;
-  const source = `import test from 'node:test'; import { virtualTime } from ${JSON.stringify(module)};
-    test('stuck', async t => { virtualTime(t, { limitMs: 50 }); await new Promise(() => {}); });
-    test('next', () => {});`;
+/** Run `body` as a test file of its own. A file that does not end is killed,
+ * and its missing exit code fails the test here. */
+async function runFile(t, body) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'virtual-time-'));
+  t.after(() => fs.rm(directory, { recursive: true }));
+  const file = path.join(directory, 'stuck.test.mjs');
+  await fs.writeFile(file, `import test from 'node:test'; import { spawn } from 'node:child_process';
+    import { virtualTime, virtualTimeInFile } from ${JSON.stringify(new URL('./support/virtual-time.mjs', import.meta.url).href)};
+    const never = () => new Promise(() => {}), later = ms => new Promise(resolve => setTimeout(resolve, ms));
+    ${body}`);
   const { NODE_TEST_CONTEXT: _parent, ...env } = process.env;
-  const [error, stdout] = await new Promise(resolve => execFile(process.execPath,
-    ['--test-reporter=tap', '--input-type=module', '-e', source], { env }, (...result) => resolve(result)));
-  assert.equal(error?.code, 1);
-  assert.match(stdout, /not ok 1 - stuck/);
-  assert.match(stdout, /still waits after 50 ms of virtual time/);
-  assert.match(stdout, /ok 2 - next/);
+  const [error, stdout, stderr] = await new Promise(resolve => execFile(process.execPath, ['--test-reporter=tap', file],
+    { env, timeout: 60000, killSignal: 'SIGKILL' }, (...result) => resolve(result)));
+  assert.equal(error?.code, 1, `the file must end by itself and fail\n${stdout}${stderr}`);
+  return `\n${stdout}${stderr}`;
+}
+
+test('a test that waits for what never comes fails at the limit, cleans up and lets the next one run', async t => {
+  const output = await runFile(t, `
+    test('stuck', async t => {
+      virtualTime(t, { limitMs: 50 });
+      t.after(async () => { await later(20); console.log('cleaned up'); });
+      await never();
+    });
+    test('next', () => {});`);
+  assert.match(output, /not ok 1 - stuck/);
+  assert.match(output, /still waits after 50 ms of virtual time/);
+  assert.match(output, /\ncleaned up/);
+  assert.match(output, /\nok 2 - next/);
+});
+
+test('a clock from the hook of a file ends the file at a stuck test and names it', async t => {
+  const output = await runFile(t, `
+    virtualTimeInFile(import.meta.filename, { limitMs: 50 });
+    test('first', () => later(20));
+    test('stuck', never);`);
+  assert.match(output, /\nok 1 - first/);
+  assert.match(output, /ends here at the test "stuck"/);
+  assert.match(output, /still waits after 50 ms of virtual time/);
+});
+
+test('a clock from the hook of a file ends the file at a timer that throws', async t => {
+  const output = await runFile(t, `
+    virtualTimeInFile(import.meta.filename);
+    test('throws', async () => { setTimeout(() => { throw new Error('broken timer'); }, 5); await never(); });`);
+  assert.match(output, /ends here at the test "throws"/);
+  assert.match(output, /broken timer/);
+});
+
+test('a held clock runs for the cleanup, whether the test passed, threw or was stuck', async t => {
+  const output = await runFile(t, `
+    const cleanup = async () => { await later(20); console.log('cleaned up'); };
+    test('passed', { timeout: 30000 }, async t => { virtualTime(t, { held: true }); t.after(cleanup); });
+    test('threw', { timeout: 30000 }, async t => { virtualTime(t, { held: true }); t.after(cleanup); throw new Error('no'); });
+    test('stuck', { timeout: 100 }, async t => { virtualTime(t, { held: true }); t.after(cleanup); await never(); });
+    test('next', () => {});`);
+  assert.match(output, /\nok 1 - passed/);
+  assert.match(output, /not ok 2 - threw/);
+  assert.match(output, /not ok 3 - stuck/);
+  assert.match(output, /timed out after 100ms/);
+  assert.equal(output.match(/\ncleaned up/g)?.length, 3);
+  assert.match(output, /\nok 4 - next/);
+});
+
+test('a child that a stuck test leaves neither keeps its file from ending nor outlives it', async t => {
+  const output = await runFile(t, `
+    test('stuck', { timeout: 100 }, async t => {
+      virtualTime(t, { held: true, openMs: 1000 });
+      spawn(process.execPath, ['-e', 'setTimeout(() => console.log("outlived"), 40000)'], { stdio: 'inherit' });
+      await never();
+    });`);
+  assert.match(output, /not ok 1 - stuck/);
+  assert.match(output, /ends here at the test "stuck". The file is still open 1000 ms after/);
+  assert.doesNotMatch(output, /outlived/);
+});
+
+test('a cleanup that waits for what never comes ends the file, on a held clock and on one that runs', async t => {
+  for (const [options, reason] of [['held: true, openMs: 1000', /still open 1000 ms after/], ['limitMs: 50', /still waits after 50 ms/]]) {
+    const output = await runFile(t, `
+      test('passed', { timeout: 30000 }, async t => { virtualTime(t, { ${options} }); t.after(never); });`);
+    assert.match(output, /ends here at the test "passed"/);
+    assert.match(output, reason);
+  }
 });
 
 test('the real clock is back after each test', () => {

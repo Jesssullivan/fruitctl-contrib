@@ -221,6 +221,8 @@ test('native startup cancellation exposes and confirms its owned child before re
   virtualTime(t, { held: true });
   const controller = new AbortController();
   let executor;
+  // A failed startup may leave its child alive, which would hold this file open.
+  t.after(() => executor?.close({ graceful: false }));
   const starting = createNativeExecutor({ env: owned.env, daemonPath: owned.daemonPath,
     signal: controller.signal, deadline: performance.now() + 1000, onExecutor: value => { executor = value; } });
   const rejected = assert.rejects(starting, /owned startup abort/);
