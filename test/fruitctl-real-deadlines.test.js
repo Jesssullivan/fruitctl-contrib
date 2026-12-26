@@ -74,6 +74,8 @@ test('the Host activity ends after its idle period in real time', LIMIT, t =>
   inRealTime(t, { atLeast: 200, below: 400, mayLose: 200 }, async begin => {
     let capturedAt, released;
     const ended = new Promise(resolve => { released = resolve; });
+    // An activity that never ends renews for ever. At the runner limit it is closed.
+    t.signal.addEventListener('abort', () => released(), { once: true });
     const hosts = hostSequence({ capabilities: ['capture_scope'], alter(request, response) {
       // The period begins after this and before the end of the call.
       if (request.action === 'capture') capturedAt = performance.now();
