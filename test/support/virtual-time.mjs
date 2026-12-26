@@ -14,17 +14,17 @@ const TURNS = 6;
 const turn = () => new Promise(resolve => setImmediate(resolve));
 let running;
 
-/** Install virtual time for the test `t` until it ends.
+// `sleep(ms)` waits that many virtual milliseconds. `jump(ms)` moves the clock
+// alone, as a stalled process does, and the timers it passes fire late. A
+// `setTimeout` imported from `node:timers/promises` stays real.
+
+/** Install virtual time for the test `t` until it ends. The clock runs by
+ * itself and waits for this process and its file requests. A test that still
+ * waits after `limitMs` virtual milliseconds fails.
  *
- * The clock runs by itself. It waits for this process and its file requests.
- * It does not see a child process, which takes real time. For a test with one,
- * `held: true` makes the clock stand still and move only in `advance(ms)`, so
- * the test can first see what the child did and then let time pass.
- *
- * `sleep(ms)` waits that many virtual milliseconds. `jump(ms)` moves the clock
- * alone, as a stalled process does, and the timers it passes fire late. A
- * `setTimeout` imported from `node:timers/promises` stays real. A test that
- * still waits after `limitMs` virtual milliseconds fails. */
+ * The clock does not see a child process, which takes real time. For a test
+ * with one, `held: true` makes it stand still and move only in `advance(ms)`,
+ * so the test can first see what the child did and then let time pass. */
 export function virtualTime(t, { limitMs = 60000, held = false } = {}) {
   if (running?.read === performance.now) return running.clock;
   const startMs = Math.ceil(performance.now());
