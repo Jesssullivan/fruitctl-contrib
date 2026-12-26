@@ -14,6 +14,7 @@
 
 import { z } from 'zod';
 import { unknownField } from './index.js';
+import { MODIFIER_CLICK_REQUIRES } from '../lib/mcp/capabilities.js';
 
 export const COMPUTER_TOOL_NAME = 'computer';
 
@@ -150,7 +151,6 @@ function secondsToMs(value, action, { min = 50 } = {}) {
 // so a modifier click also requires hold_key to be advertised. Double/triple
 // clicks, scrolls and moves with modifiers are refused rather than emulated.
 const MODIFIER_KEYS = new Set(['shift', 'rshift', 'ctrl', 'rctrl', 'alt', 'ralt', 'cmd', 'rcmd']);
-export const MODIFIER_CLICK_REQUIRES = 'hold_key';
 // A drag holds Shift only, and only on the Host input route (#180). The Host
 // presses it before the button, lifts it after and lifts it first on a stop.
 // Only that route advertises activate_app. An older raw controller ignores the
