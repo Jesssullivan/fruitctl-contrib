@@ -25,9 +25,10 @@ let running;
  * waits after `limitMs` virtual milliseconds fails.
  *
  * The clock does not see a child process, which takes real time. For a test
- * with one, `held: true` makes it stand still and move only in `advance(ms)`,
- * so the test can first see what the child did and then let time pass. Such a
- * test needs a `timeout` of the runner, which ends a hang.
+ * that waits for one, `held: true` makes it stand still and move only in
+ * `advance(ms)`. So the test first sees what the child did and then lets time
+ * pass. It needs a `timeout` of the runner, which ends a hang. A clock that runs
+ * suits a child that no test waits for, such as the ssh of the desktop probe.
  *
  * The end of a test must come too. Its cleanup gets a clock that runs. The
  * file ends `openMs` real milliseconds later if the cleanup still waits, or if
@@ -39,7 +40,17 @@ export function virtualTime(t, { limitMs = 60000, held = false, inHook = false, 
   const read = () => now;
   t.mock.method(performance, 'now', read);
   const installed = performance.now;
+  const real = { clearTimeout, clearInterval }, own = new WeakSet();
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  // Node's mock clears a timer by its place in the queue. A real child of an
+  // earlier test can end during this one, and the product then clears a timer
+  // of that test. A timer of this test may stand at its old place. So the mock
+  // clears only the timers that this clock made.
+  for (const kind of ['Timeout', 'Interval']) {
+    const set = globalThis[`set${kind}`], clear = globalThis[`clear${kind}`];
+    globalThis[`set${kind}`] = (...args) => { const timer = set(...args); own.add(timer); return timer; };
+    globalThis[`clear${kind}`] = timer => (own.has(timer) ? clear : real[`clear${kind}`])(timer);
+  }
   // An image is inflated on a worker thread. The clock waits for it.
   const inflating = new Set();
   const transform = Inflate.prototype._transform;

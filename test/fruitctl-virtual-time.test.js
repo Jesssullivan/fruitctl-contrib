@@ -57,9 +57,10 @@ test('the clock waits for file requests and for an image on a worker thread', as
   assert.ok(clock.now() - started <= 5, `${clock.now() - started} ms passed`);
 });
 
-/** Run `body` as a test file of its own. A file that does not end is killed,
- * and its missing exit code fails the test here. */
-async function runFile(t, body) {
+/** Run `body` as a test file of its own, which must end with exit code `code`.
+ * A file that does not end is killed, and its missing exit code fails the test
+ * here. */
+async function runFile(t, body, code = 1) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'virtual-time-'));
   t.after(() => fs.rm(directory, { recursive: true }));
   const file = path.join(directory, 'stuck.test.mjs');
@@ -70,7 +71,7 @@ async function runFile(t, body) {
   const { NODE_TEST_CONTEXT: _parent, ...env } = process.env;
   const [error, stdout, stderr] = await new Promise(resolve => execFile(process.execPath, ['--test-reporter=tap', file],
     { env, timeout: 60000, killSignal: 'SIGKILL' }, (...result) => resolve(result)));
-  assert.equal(error?.code, 1, `the file must end by itself and fail\n${stdout}${stderr}`);
+  assert.equal(error ? error.code : 0, code, `the file must end by itself with exit code ${code}\n${stdout}${stderr}`);
   return `\n${stdout}${stderr}`;
 }
 
@@ -140,6 +141,23 @@ test('a cleanup that waits for what never comes ends the file, on a held clock a
     assert.match(output, /ends here at the test "passed"/);
     assert.match(output, reason);
   }
+});
+
+test('clearing a timer that an earlier test left takes no timer out of the running test', async t => {
+  const output = await runFile(t, `
+    virtualTimeInFile(import.meta.filename, { limitMs: 1000 });
+    const early = setTimeout(() => {}, 2 ** 30);
+    let timeout, interval;
+    test('leaves two timers', () => { timeout = setTimeout(() => {}, 5000); interval = setInterval(() => {}, 5000); });
+    test('waits while the timeout is cleared', async () => { const wait = later(300); clearTimeout(timeout); await wait; });
+    test('waits while the interval is cleared', async () => { const wait = later(300); clearInterval(interval); await wait; });
+    test('clears its own timers', async () => {
+      const broken = () => { throw new Error('not cleared'); };
+      clearTimeout(setTimeout(broken, 10)); clearInterval(setInterval(broken, 10));
+      await later(20);
+    });
+    test('clears a real timer, which would hold the file open', () => clearTimeout(early));`, 0);
+  assert.match(output, /\nok 5 - /);
 });
 
 test('the real clock is back after each test', () => {
