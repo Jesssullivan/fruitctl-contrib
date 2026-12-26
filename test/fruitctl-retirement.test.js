@@ -179,7 +179,7 @@ test('idle retirement blocks new work immediately and keeps timeout sticky after
 });
 
 test('healthy idle retirement shares release and close budget then permits the same owner again', async t => {
-  virtualTime(t, { limitMs: 1500 });
+  const clock = virtualTime(t, { limitMs: 1500 });
   const retiring = deferred(), finishRelease = deferred();
   let deadline, releaseBudget, executions = 0, closes = 0;
   const lane = new TargetLane({}, async () => ({
@@ -193,6 +193,8 @@ test('healthy idle retirement shares release and close budget then permits the s
   await retiring.promise;
   const originalDeadline = lane.idleDeadline;
   assert.throws(() => lane.acquire('owner'), { code: 'target_idle_retiring' });
+  // The release spends part of the budget. A fresh one for the close would end later.
+  await clock.sleep(20);
   finishRelease.resolve();
   await lane.tail;
   assert.ok(releaseBudget > 0 && releaseBudget <= 200);

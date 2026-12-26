@@ -67,9 +67,11 @@ test('the Host activity ends after the idle period and begins again on the next 
 test('requests inside the idle period keep one activity', async () => {
   const { executor, host } = await executorFor({ idle: 150 });
   try {
+    // The idle period of one request would end 40 ms after the next one, where
+    // nothing holds the activity. Only a request that restarts it keeps it.
     for (let index = 0; index < 4; index++) {
       await executor.execute([{ action: 'wait', ms: 50 }]);
-      await delay(40);
+      await delay(60);
     }
     assert.equal(count(host, 'release_activity'), 0);
     assert.equal(count(host, 'begin_activity'), 1);
