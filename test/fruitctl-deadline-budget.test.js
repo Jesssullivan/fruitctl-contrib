@@ -118,6 +118,7 @@ test('queued expiry returns promptly without retiring or interrupting the prior 
 });
 
 test('uncooperative execution cancellation retires once and seals late progress and success', { timeout: 3000 }, async t => {
+  virtualTime(t);
   const entered = deferred(), finishWork = deferred(), retiring = deferred(), finishRelease = deferred();
   let progress, starts = 0, releases = 0;
   const received = [];

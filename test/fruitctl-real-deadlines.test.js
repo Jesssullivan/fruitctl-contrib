@@ -54,15 +54,20 @@ test('lane close stops waiting for a stalled tail at its deadline in real time',
 });
 
 test('the Host activity ends after its idle period in real time', async () => {
-  let released;
+  let capturedAt, released;
   const ended = new Promise(resolve => { released = resolve; });
   const hosts = hostSequence({ capabilities: ['capture_scope'], alter(request, response) {
-    if (request.action === 'release_activity') released();
+    if (request.action === 'capture') capturedAt = performance.now();
+    if (request.action === 'release_activity') released(performance.now());
     return response;
   } });
   const executor = await nativeFactory(hostOnlyProfile(), { hostSpawn: hosts.spawnImpl, hostActivityIdleMs: 200 });
   try {
     await executor.execute([{ action: 'screenshot' }]);
-    assertWithin(await measured(() => ended), 190, 400);
+    const wait = await measured(() => ended);
+    // The period begins after the capture and before the end of the call, so
+    // it is measured from the first for the minimum and from the second for the maximum.
+    assert.ok(await ended - capturedAt >= 199, 'the activity ended early');
+    assertWithin(wait, 0, 400);
   } finally { await executor.close(); }
 });

@@ -41,17 +41,18 @@ const nativeSource = `
 const fs = require('node:fs');
 const readline = require('node:readline');
 const { randomUUID } = require('node:crypto');
-// A held permit clock stands still. In 'held-until-input' it runs from the
-// first input on, so that reaching the input is not part of the lease.
-let heldAt = ['held-until-input', 'held-clock'].includes(process.env.FRUITCTL_PERMIT_MODE) ? Math.floor(performance.now()) : undefined, heldMs = 0;
+// The permit clock stands still, so a slow host spends no lease. In the
+// modes 'held-until-input' and 'held-until-grant' it runs from there on.
+let heldAt = Math.floor(performance.now()), heldMs = 0;
 const now = () => (heldAt ?? performance.now()) - heldMs;
+const runClock = () => { if (heldAt !== undefined) { heldMs = performance.now() - heldAt; heldAt = undefined; } };
 const record = (event, extra = {}) => fs.appendFileSync(process.env.FRUITCTL_PERMIT_EVENTS,
   JSON.stringify({ event, pid: process.pid, ppid: process.ppid, ...extra }) + '\\n');
 const emit = value => process.stdout.write(JSON.stringify(value) + '\\n');
 const geometry = ${JSON.stringify(geometry)};
 const protocol = ${JSON.stringify(protocol)};
 const mode = process.env.FRUITCTL_PERMIT_MODE;
-let pending, current, terminal = false, timer, healthCount = 0, active, lateAck;
+let pending, current, terminal = false, timer, healthCount = 0, active, renewals = 0, lateAck;
 const fail = (request, message) => {
   terminal = true; clearTimeout(timer);
   record('native-permit-terminal', { message });
@@ -97,6 +98,7 @@ async function handle(request) {
     if (terminal || !pending || params.challenge !== pending.challenge || now() - pending.start > 500 ||
         Object.keys(pending.binding).some(key => params[key] !== pending.binding[key]) ||
         (current && now() >= current.until)) { fail(request, 'Native permit expired or replayed'); return; }
+    if (mode === 'held-until-grant') runClock();
     current = { ...pending, until: Math.min(pending.start + 1000, pending.start + params.lease_remaining_ms) };
     const issued = pending; pending = undefined;
     clearTimeout(timer); timer = setTimeout(expire, Math.max(1, current.until - now()));
@@ -106,21 +108,25 @@ async function handle(request) {
       result[key] = key === 'native_permit_remaining_ms' ? 0 :
         typeof result[key] === 'number' ? result[key] + 1 : 'wrong-binding';
     }
-    if (mode === 'late-grant') { setTimeout(() => emit({ id: request.id, result }), 550); return; }
-    emit({ id: request.id, result }); return;
+    if (mode === 'late-grant') { lateAck = () => emit({ id: request.id, result }); return; }
+    emit({ id: request.id, result });
+    // The active request answers only after the controls that must pass it.
+    if (active && (mode === 'wait-for-grant' || (mode === 'input-for-two-renewals' && ++renewals === 2))) active.end();
+    return;
   }
-  if (request.method === 'wait') { setTimeout(() => emit({ id: request.id, result: { detail: 'OK' } }), 180); return; }
+  if (request.method === 'wait') {
+    active = { id: request.id, end: () => { active = undefined; emit({ id: request.id, result: { detail: 'OK' } }); } }; return;
+  }
   if (request.method === 'screenshot') { record('forbidden-raw-capture'); process.exit(71); }
   if (request.method === 'key_type') {
     if (terminal || !current || now() >= current.until) { fail(request, 'Native input permit expired'); return; }
-    if (mode === 'held-until-input' && heldAt !== undefined) { heldMs = performance.now() - heldAt; heldAt = undefined; }
+    if (mode === 'held-until-input') runClock();
     record('native-input-start');
     active = { id: request.id, tick: setInterval(() => {
       if (terminal || now() >= current.until) { expire(); return; }
       record('native-input-event');
-    }, 40) };
-    setTimeout(() => { if (!active) return; clearInterval(active.tick); active = undefined;
-      record('native-input-end'); emit({ id: request.id, result: { detail: 'OK' } }); }, mode === 'held-clock' ? 60000 : 1250); return;
+    }, 40), end: () => { clearInterval(active.tick); active = undefined;
+      record('native-input-end'); emit({ id: request.id, result: { detail: 'OK' } }); } }; return;
   }
   if (terminal || !current || now() >= current.until) { fail(request, 'Native input permit expired'); return; }
   record('native-input-event'); emit({ id: request.id, result: { detail: 'OK' } });
@@ -130,7 +136,7 @@ async function main() {
   for await (const bytes of fs.createReadStream(null, { fd: 3 })) credential = Buffer.concat([credential, bytes]);
   if (credential.readUInt32BE(0) !== credential.length - 4 || Object.hasOwn(process.env, 'VNC_PASSWORD')) process.exit(70);
   credential.fill(0); record('native-started');
-  if (mode === 'late-begin') process.on('SIGTERM', () => { record('native-owned-term'); lateAck?.(); setTimeout(() => process.exit(0), 200); });
+  if (mode.startsWith('late-')) process.on('SIGTERM', () => { record('native-owned-term'); lateAck?.(); setTimeout(() => process.exit(0), 200); });
   emit({ method: 'ready', params: { scaledWidth: 8, scaledHeight: 4 } });
   for await (const line of readline.createInterface({ input: process.stdin })) handle(JSON.parse(line)).catch(() => process.exit(70));
 }
@@ -160,15 +166,16 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     cursor_included: true, image: process.env.FRUITCTL_PERMIT_PNG, mimeType: 'image/png' };
   if (process.env.FRUITCTL_HELPER_MODE === 'wrong-echo' && request.action === 'renew_activity') result.challenge = 'wrong-echo';
   if (process.env.FRUITCTL_HELPER_MODE === 'short-lease' && request.action === 'renew_activity') result.lease_remaining_ms = 100;
-  const wait = process.env.FRUITCTL_HELPER_MODE === 'slow-renew' && request.action === 'renew_activity' ? 550 : 0;
-  setTimeout(() => process.stdout.write(JSON.stringify({ id: request.id, success: true, result }) + '\\n'), wait);
+  if (process.env.FRUITCTL_HELPER_MODE === 'slow-renew' && request.action === 'renew_activity') return;
+  process.stdout.write(JSON.stringify({ id: request.id, success: true, result }) + '\\n');
 });
 `;
 
 // What a real child does takes real time, also while a test holds the clock.
 const realNow = performance.now.bind(performance);
 
-async function waitUntil(predicate, message, timeoutMs = 2000) {
+// This limit ends only a hang. No product deadline is measured with it.
+async function waitUntil(predicate, message, timeoutMs = 60000) {
   const deadline = realNow() + timeoutMs;
   while (!await predicate()) {
     if (realNow() >= deadline) assert.fail(message);
@@ -238,8 +245,9 @@ async function fixture(t, mode = 'normal', helperMode = 'normal') {
   return { native, host, events, helper: () => helper };
 }
 
-test('private native permit controls bypass an active execute tail and bound allowed methods', async t => {
-  const { native, events } = await fixture(t);
+test('private native permit controls bypass an active execute tail and bound allowed methods', HELD_TIMEOUT, async t => {
+  const { native, events } = await fixture(t, 'wait-for-grant');
+  virtualTime(t, { held: true });
   const active = native.execute([{ action: 'wait' }]);
   await waitUntil(async () => (await events()).some(event => event.method === 'wait'), 'wait did not start');
   const begun = await native.inputPermitControl('begin_input_permit', binding);
@@ -260,10 +268,18 @@ test('private native permit methods remain unavailable through public MCP action
   }
 });
 
-test('helper native challenges renew during a long input, bind the full allocation and never use raw capture', async t => {
-  const owned = await fixture(t);
+test('helper native challenges renew during a long input, bind the full allocation and never use raw capture', HELD_TIMEOUT, async t => {
+  const owned = await fixture(t, 'input-for-two-renewals');
+  const clock = virtualTime(t, { held: true });
   const executor = await owned.host();
-  await executor.execute([{ action: 'key_type', text: 'synthetic-only' }], { timeoutMs: 2500 });
+  const input = executor.execute([{ action: 'key_type', text: 'synthetic-only' }], { timeoutMs: 2500 });
+  await waitUntil(async () => (await owned.events()).some(event => event.event === 'native-input-start'), 'the input did not start');
+  // Time passes only between renewals, so a slow host spends no renewal budget.
+  await waitUntil(async () => {
+    if (!executor.renewing) await clock.advance(50);
+    return (await owned.events()).some(event => event.event === 'native-input-end');
+  }, 'the input did not end after two renewals');
+  await input;
   // The heartbeat keeps renewing after the input returns. A renewal caught
   // between its begin and its grant would leave one begin unpaired, so read
   // the events after release, which finishes any permit control in flight
@@ -299,10 +315,17 @@ test('helper native challenges renew during a long input, bind the full allocati
 });
 
 for (const mode of ['old-native', 'late-grant']) {
-  test(`${mode} refuses helper input terminally without raw fallback or replay`, async t => {
+  test(`${mode} refuses helper input terminally without raw fallback or replay`, HELD_TIMEOUT, async t => {
     const owned = await fixture(t, mode);
+    const clock = virtualTime(t, { held: true });
     const executor = await owned.host();
-    await assert.rejects(executor.execute([{ action: 'key_tap', key: 'enter' }]), /permit.*unavailable|permit.*deadline/i);
+    const refused = assert.rejects(executor.execute([{ action: 'key_tap', key: 'enter' }]),
+      mode === 'late-grant' ? /permit.*deadline/i : /permit.*unavailable/i);
+    if (mode === 'late-grant') {
+      await waitUntil(async () => (await owned.events()).some(event => event.method === 'grant_input_permit'), 'the grant was not asked for');
+      await clock.advance(500);
+    }
+    await refused;
     const before = (await owned.events()).filter(event => event.event === 'native-request').length;
     await assert.rejects(executor.execute([{ action: 'key_tap', key: 'tab' }]), /permit.*unavailable|permit.*deadline/i);
     assert.equal((await owned.events()).filter(event => event.event === 'native-request').length, before);
@@ -313,8 +336,9 @@ for (const mode of ['old-native', 'late-grant']) {
 
 for (const field of [...Object.keys(binding), 'challenge', 'native_permit_protocol', 'input_permit_ms',
   'maximum_round_trip_ms', 'native_permit_remaining_ms']) {
-  test(`a mismatched native grant ${field} closes the owned executor before input`, async t => {
+  test(`a mismatched native grant ${field} closes the owned executor before input`, HELD_TIMEOUT, async t => {
     const owned = await fixture(t, `bad-grant:${field}`);
+    virtualTime(t, { held: true });
     const executor = await owned.host();
     await assert.rejects(executor.execute([{ action: 'key_tap', key: 'enter' }]), /grant.*unconfirmed/);
     assert.ok(!(await owned.events()).some(event => event.event === 'native-input-event'));
@@ -323,17 +347,25 @@ for (const field of [...Object.keys(binding), 'challenge', 'native_permit_protoc
 }
 
 for (const helperMode of ['wrong-echo', 'slow-renew']) {
-  test(`helper ${helperMode} cannot grant native input or revive a failed caller`, async t => {
+  test(`helper ${helperMode} cannot grant native input or revive a failed caller`, HELD_TIMEOUT, async t => {
     const owned = await fixture(t, 'normal', helperMode);
+    const clock = virtualTime(t, { held: true });
     const executor = await owned.host();
-    await assert.rejects(executor.execute([{ action: 'key_tap', key: 'enter' }]), /receipt.*mismatch|receipt.*deadline/);
+    const refused = assert.rejects(executor.execute([{ action: 'key_tap', key: 'enter' }]),
+      helperMode === 'slow-renew' ? /receipt.*deadline/ : /receipt.*mismatch/);
+    if (helperMode === 'slow-renew') {
+      await waitUntil(async () => (await owned.events()).some(event => event.action === 'renew_activity'), 'the renewal was not asked for');
+      await clock.advance(500);
+    }
+    await refused;
     assert.ok(!(await owned.events()).some(event => event.method === 'grant_input_permit' || event.event === 'native-input-event'));
     await assert.rejects(executor.execute([{ action: 'key_tap', key: 'tab' }]), /receipt.*mismatch|receipt.*deadline/);
   });
 }
 
-test('changed adopted native allocation refuses successor input and never replays the first action', async t => {
+test('changed adopted native allocation refuses successor input and never replays the first action', HELD_TIMEOUT, async t => {
   const owned = await fixture(t, 'changed-allocation');
+  virtualTime(t, { held: true });
   const executor = await owned.host();
   await executor.execute([{ action: 'key_tap', key: 'enter' }]);
   await assert.rejects(executor.execute([{ action: 'key_tap', key: 'tab' }]), /allocation binding changed/);
@@ -355,8 +387,9 @@ test('timed-out private control ignores its late acknowledgement and ready frame
   assert.equal(owned.native.pending.size, 0);
 });
 
-test('an aborted private control stays terminal after its late native acknowledgement', async t => {
+test('an aborted private control stays terminal after its late native acknowledgement', HELD_TIMEOUT, async t => {
   const owned = await fixture(t, 'late-begin');
+  virtualTime(t, { held: true });
   const controller = new AbortController();
   const pending = owned.native.inputPermitControl('begin_input_permit', binding, { signal: controller.signal });
   const rejected = assert.rejects(pending, /cancelled/);
@@ -368,8 +401,9 @@ test('an aborted private control stays terminal after its late native acknowledg
   await assert.rejects(owned.native.execute([{ action: 'key_tap', key: 'enter' }]), /Daemon not ready/);
 });
 
-test('a native grant acknowledgement cannot revive an expired local helper owner', async t => {
+test('a native grant acknowledgement cannot revive an expired local helper owner', HELD_TIMEOUT, async t => {
   const owned = await fixture(t);
+  virtualTime(t, { held: true });
   const executor = await owned.host();
   const control = owned.native.inputPermitControl.bind(owned.native);
   const now = executor.now;
@@ -390,11 +424,11 @@ test('a native grant acknowledgement cannot revive an expired local helper owner
 
 // The native process and the helper executor each time the same 100 ms lease.
 // One clock stands still while the other ends the input.
-for (const [guard, mode] of [['native', 'held-until-input'], ['helper', 'held-clock']]) {
+for (const [guard, mode] of [['native', 'held-until-input'], ['helper', 'normal']]) {
   test(`a shorter helper lease bounds native authorization and cancels active input, ended by the ${guard} guard`, HELD_TIMEOUT, async t => {
     const owned = await fixture(t, mode, 'short-lease');
-    const executor = await owned.host();
     const clock = virtualTime(t, { held: true });
+    const executor = await owned.host();
     const permitExpired = error => {
       // Either independent expiry guard can finish first. A native refusal is
       // wrapped by the helper; require its structured permit error, not merely
@@ -429,8 +463,9 @@ for (const [guard, mode] of [['native', 'held-until-input'], ['helper', 'held-cl
   });
 }
 
-test('expired native permit rejects a fresh challenge and old grant without successor input', async t => {
-  const { native, events } = await fixture(t);
+test('expired native permit rejects a fresh challenge and old grant without successor input', HELD_TIMEOUT, async t => {
+  const { native, events } = await fixture(t, 'held-until-grant');
+  virtualTime(t, { held: true });
   const begun = await native.inputPermitControl('begin_input_permit', binding);
   await native.inputPermitControl('grant_input_permit', { ...binding,
     challenge: begun.result.challenge, lease_remaining_ms: 50 });

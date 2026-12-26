@@ -211,8 +211,9 @@ test('daemon screen observations route through the classifying capture entry poi
   assert.doesNotMatch(handler, /captureFreshFramebuffer\(/);
 });
 
-test('native executor stamps its own deadline_ms budget and keeps typed input_not_ready', async (t) => {
+test('native executor stamps its own deadline_ms budget and keeps typed input_not_ready', { timeout: 120000 }, async (t) => {
   const { executor } = await fixture(t, 'settle');
+  virtualTime(t, { held: true });
   // A caller-supplied value never reaches the daemon; the executor's own does.
   const [stamped] = await executor.execute([{ action: 'key_tap', key: 'a', deadline_ms: 1 }]);
   const budget = JSON.parse(stamped.result.detail).deadline_ms;

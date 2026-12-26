@@ -51,7 +51,8 @@ main().catch(() => process.exit(70));
 // What a real child does takes real time, also while a test holds the clock.
 const realNow = performance.now.bind(performance);
 
-async function waitUntil(predicate, message, timeoutMs = 1500) {
+// This limit ends only a hang. No product deadline is measured with it.
+async function waitUntil(predicate, message, timeoutMs = 60000) {
   const deadline = realNow() + timeoutMs;
   while (!await predicate()) {
     if (realNow() >= deadline) assert.fail(message);

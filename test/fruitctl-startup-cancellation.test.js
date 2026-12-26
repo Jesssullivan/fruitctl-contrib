@@ -55,7 +55,8 @@ main().catch(() => process.exit(70));
 // What a real child does takes real time, also while a test holds the clock.
 const realNow = performance.now.bind(performance);
 
-async function waitUntil(predicate, message, timeoutMs = 1500) {
+// This limit ends only a hang. No product deadline is measured with it.
+async function waitUntil(predicate, message, timeoutMs = 60000) {
   const deadline = realNow() + timeoutMs;
   while (!await predicate()) {
     if (realNow() >= deadline) assert.fail(message);
@@ -87,9 +88,9 @@ async function fixture(t, mode = 'never-ready') {
     await fs.rm(directory, { recursive: true, force: true });
   });
   const events = async () => (await fs.readFile(eventsPath, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
-  const ownership = async (timeoutMs = 1500) => {
+  const ownership = async () => {
     let started;
-    await waitUntil(async () => { started = (await events()).find(event => event.event === 'started'); return started; }, 'owned fixture did not start', timeoutMs);
+    await waitUntil(async () => { started = (await events()).find(event => event.event === 'started'); return started; }, 'owned fixture did not start');
     assert.equal(started.ppid, process.pid, 'the signal target must be this test process\'s own child');
     const status = await fs.readFile(`/proc/${started.pid}/status`, 'utf8');
     assert.match(status, new RegExp(`^PPid:\\s+${process.pid}$`, 'm'));
@@ -126,7 +127,7 @@ for (const trigger of ['abort', 'deadline']) {
         await prepared.closed;
       }
     });
-    const pid = await owned.ownership(10000);
+    const pid = await owned.ownership();
     const socketPath = path.join(owned.directory, 's');
     const broker = await createBroker({ socketPath, config: { targets: { desktop: owned.profile } },
       factory: async (_profile, { signal, deadline, onExecutor }) => {
@@ -216,6 +217,7 @@ for (const trigger of ['abort', 'deadline']) {
 
 test('native startup cancellation exposes and confirms its owned child before rejecting readiness', ownedLinux, async t => {
   const owned = await fixture(t);
+  virtualTime(t, { held: true });
   const controller = new AbortController();
   let executor;
   const starting = createNativeExecutor({ env: owned.env, daemonPath: owned.daemonPath,
