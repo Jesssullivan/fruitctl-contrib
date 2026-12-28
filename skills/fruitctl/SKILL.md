@@ -106,8 +106,9 @@ If a target reports `release_unconfirmed`, do not repeat input. On a Host-only
 target the next call proves the release again, at most once in 30 seconds. Wait
 that long and take one screenshot. If it fails too, the operator runs the
 command that the error names, `fruitctl reconcile --target PROFILE`, on the
-broker host. A Host-only target clears there. So does a VNC target with Host
-capture whose input was settled when it failed. Otherwise
+broker host. After a Host restart only that command clears the target, because a
+key or button could still be down. A Host-only target clears there. So does a
+VNC target with Host capture whose input was settled when it failed. Otherwise
 `reconcile_unsupported` means a reconciled broker restart.
 
 Send authorized input in the current image's scaled coordinates. Take a new
