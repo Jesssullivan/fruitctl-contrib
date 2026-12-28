@@ -387,8 +387,8 @@ symbol and signed 32-bit code. A locally generated request ID correlates the ref
 Localized descriptions, paths, arbitrary domains and underlying errors are
 discarded. If retirement cannot confirm release, the failing request still
 reports `release_unconfirmed`, with the sanitized Host cause for diagnosis;
-the target stays revoked and requires operator reconciliation. These source
-diagnostics do not qualify capture or grant macOS permission.
+the target stays revoked until its release is proven, as described below. These
+source diagnostics do not qualify capture or grant macOS permission.
 
 A Host-only target holds no VNC connection, credential or input process, so
 its executor can prove its own release (#159). The Host ends a lease when that
@@ -400,7 +400,18 @@ the Host's 3-second expiry. Any other session's lease keeps the target latched.
 The probe's own SSH child must exit too. The failure is still reported and the
 executor is never reused. The next owner gets a new executor.
 
-When a latch remains, `fruitctl reconcile --target PROFILE` asks the running
+That first proof has at most the two seconds of cleanup that the failed call
+had left. A Mac slow enough to miss an input permit can also be too slow for
+it, so the target latches although the Host has already let go. The next call
+from any session therefore repeats the proof once, with ten seconds, before it
+is refused (TIN-5385). The rules are the same. The call waits at most half of
+its own time and runs only if the latch cleared. A proof that fails is not
+repeated for 30 seconds, and calls that arrive together share one. The failed
+call is not kept, so its input is never sent again. This holds only for a
+Host-only target with nothing queued. A VNC target waits for the operator.
+
+When a latch remains, the error names the command to run.
+`fruitctl reconcile --target PROFILE` asks the running
 broker to repeat that proof and clear the latch in place. It prints a JSON
 receipt with `reconciled`, the first cause and the Host's readback, and exits
 1 when the proof fails. A lane with queued work refuses with
@@ -677,7 +688,7 @@ and doctor findings in `lib/install/` are not error codes and are not scanned.
 | `capture_scope_unsupported` | broker | The profile asks for target-only capture and this FruitctlHost cannot apply it |
 | `accessibility_root_unavailable` | Host | The `ax_snapshot` root (focused window or open menu) is absent; nothing was read |
 | `credential_unavailable` | broker | The VNC credential provider failed at startup |
-| `release_unconfirmed` | broker, relay, executors | Release is unconfirmed; the target stays revoked until reconciled |
+| `release_unconfirmed` | broker, relay, executors | Release is unconfirmed; the target stays revoked until a proof clears it. The message names the command |
 | `invalid_input` | broker, native executor | An action carries a field it does not use, or a Host input action's coordinates, keys, text or scroll are invalid; nothing was sent |
 | `host_busy` | broker | After an idle release, another session holds the Host's lease; nothing was sent and the lane is kept |
 | `agent_idle_released` | Host | The Host ended the activity after 660 s with no agent request (#177). The lane retires. The next call fails with this code, and the call after it begins a new lane |
