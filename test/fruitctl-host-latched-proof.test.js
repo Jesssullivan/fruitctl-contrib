@@ -195,7 +195,8 @@ test('a restarted Host keeps the latch until the operator clears it', async t =>
   await client.execute([{ action: 'ax_snapshot' }]);
   const press = assert.rejects(client.execute([{ action: 'click_element', ref: 'ax:77:0.0' }]),
     error => error.code === 'release_unconfirmed');
-  await clock.sleep(50);
+  // The desktop probe before the press is a real child, so its time is not known.
+  while (!sent(hosts, 'ax_action')) await clock.sleep(1);
   const { child } = hosts.attachments[0];
   child.exitCode = 1;
   child.emit('exit', 1, null); child.emit('close', 1, null);
@@ -287,7 +288,8 @@ test('an automatic clear leaves a typed record', async t => {
   assert.deepEqual(health.result.release, release);
   assert.equal(lane.lastFailedProof, undefined);
   // The desktop-state probe writes to the same log.
-  assert.deepEqual(lines.filter(line => line.includes(' release ')), ['Fruitctl target neo release proof failed; reason=host_helper/deadline',
+  assert.deepEqual(lines.filter(line => line.includes(' release ')), [
+    'Fruitctl target neo release proof failed; reason=host_helper/deadline',
     'Fruitctl target neo release latch cleared automatically; firstCause=host_helper/permit_expired; ' +
       'lastFailedProof=host_helper/deadline']);
 });

@@ -77,8 +77,9 @@ client is rejected while it is owned or releasing. `task_complete` and
 `task_failed` release control, as do disconnect and lease expiry. Release cancels
 pending input, releases held native input, and closes the executor before a
 successor may acquire the target. Unconfirmed cleanup blocks the target until
-the operator reconciles it. An unused native executor also has a five-minute
-idle cleanup deadline.
+its release is proven. On a Host-only target the broker can prove it on the next
+call. Otherwise the operator reconciles it. An unused native executor also has a
+five-minute idle cleanup deadline.
 
 Reconnect requires a new observation and cannot replay previous input. The
 optional target app has its own short-lived indicator lease and local stop
